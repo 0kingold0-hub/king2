@@ -1,0 +1,6 @@
+{
+  "name": "META SMC GOLD AI PRO",
+  "description": "Phase 1 screen overlay and MediaProjection frame monitor utility for MetaTrader 5.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

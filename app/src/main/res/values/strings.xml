@@ -1,0 +1,79 @@
+<resources>
+    <string name="app_name">META SMC GOLD AI PRO</string>
+    <string name="phase_badge">PHASE 1</string>
+    <string name="subtitle_phase_1">MT5 Overlay &amp; Capture Test Harness</string>
+    <string name="section_permissions">Setup &amp; Permissions</string>
+    <string name="section_controls">Session Controls</string>
+    <string name="section_telemetry">Live Frame Telemetry (1 FPS)</string>
+    <string name="section_overlay">Overlay Appearance</string>
+    <string name="section_scope">Phase 1 Scope</string>
+
+    <string name="perm_overlay_title">Display Over Other Apps</string>
+    <string name="perm_overlay_desc">Required for the pass-through drawing layer and floating control panel.</string>
+    <string name="perm_overlay_grant">Grant Permission</string>
+    <string name="perm_overlay_granted">Granted</string>
+    <string name="perm_overlay_missing">Not Granted</string>
+
+    <string name="perm_notif_title">Foreground Notification</string>
+    <string name="perm_notif_desc">Recommended on Android 13+ so the active capture notice and Stop button stay visible.</string>
+    <string name="perm_notif_allow">Allow</string>
+
+    <string name="mt5_title">MetaTrader 5 App</string>
+    <string name="mt5_package">net.metaquotes.metatrader5</string>
+    <string name="mt5_installed">Installed</string>
+    <string name="mt5_missing">Not Installed</string>
+
+    <string name="btn_start_monitoring">Start Monitoring</string>
+    <string name="btn_open_mt5">Open MT5</string>
+    <string name="btn_stop_monitoring">Stop</string>
+    <string name="btn_show">Show</string>
+    <string name="btn_hide">Hide</string>
+    <string name="btn_pause">Pause</string>
+    <string name="btn_resume">Resume</string>
+
+    <string name="status_idle">Idle — Ready</string>
+    <string name="status_starting">Starting capture…</string>
+    <string name="status_running">Active — Capturing 1 FPS</string>
+    <string name="status_paused">Paused — Overlay Live</string>
+    <string name="status_error">Attention Needed</string>
+
+    <string name="warning_black_frame_title">BLACK FRAME WARNING</string>
+    <string name="warning_black_frame_desc">The last captured frame was completely or nearly black. This can happen on secure/locked windows or during app transitions.</string>
+
+    <string name="metric_frame_size">Frame Size</string>
+    <string name="metric_frame_count">Frame Count</string>
+    <string name="metric_change_count">Change Count</string>
+    <string name="metric_frame_status">Frame Health</string>
+    <string name="metric_alpha">Overlay Alpha</string>
+    <string name="metric_resizes">Content Resizes</string>
+    <string name="metric_luma">Avg Luma</string>
+    <string name="metric_overlay_layer">Drawing Layer</string>
+    <string name="state_visible">Visible</string>
+    <string name="state_hidden">Hidden</string>
+    <string name="state_ok">OK</string>
+    <string name="state_black">BLACK</string>
+    <string name="state_waiting">Waiting</string>
+
+    <string name="alpha_label">Transparency (Window Alpha)</string>
+    <string name="alpha_hint">Default 0.80 keeps MT5 readable and touchable through the overlay.</string>
+
+    <string name="scope_body">Draws fixed test shapes labeled &quot;OVERLAY TEST&quot; only. No fake prices, no trade signals, no broker passwords, no trade execution, and no paid APIs.</string>
+    <string name="error_overlay_permission_required">Grant Display Over Other Apps permission before starting monitoring.</string>
+    <string name="error_mt5_not_installed">MetaTrader 5 (net.metaquotes.metatrader5) is not installed on this device.</string>
+    <string name="error_capture_cancelled">Screen capture consent was cancelled.</string>
+    <string name="error_service_start">Unable to start capture service. Please try again.</string>
+
+    <string name="notif_channel_name">Overlay Monitor Service</string>
+    <string name="notif_channel_desc">Shows status while screen capture and the test overlay are active.</string>
+    <string name="notif_title">META SMC GOLD AI PRO — Active</string>
+    <string name="notif_text_running">Reading 1 frame/sec · Tap Stop to end session</string>
+    <string name="notif_text_paused">Capture paused · Overlay active</string>
+
+    <string name="cd_app_emblem">Meta SMC Gold AI Pro emblem</string>
+    <string name="cd_status_indicator">Service status indicator</string>
+    <string name="cd_warning_icon">Black frame warning icon</string>
+    <string name="cd_permission_icon">Permission status icon</string>
+    <string name="cd_drag_handle">Drag handle for floating panel</string>
+    <string name="cd_collapse_panel">Collapse or expand floating control panel</string>
+    <string name="cd_alpha_slider">Overlay transparency slider</string>
+</resources>
