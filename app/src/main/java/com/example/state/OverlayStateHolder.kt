@@ -1,5 +1,8 @@
 package com.example.state
 
+import com.example.analysis.ChartAnalysisResult
+import com.example.analysis.TimeframeBias
+import com.example.analysis.TimeframeBiasStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +28,9 @@ data class OverlayTelemetry(
     val avgLuma: Double = 0.0,
     val isBlackFrame: Boolean = false,
     val consecutiveBlackFrames: Int = 0,
+    val isChartMoving: Boolean = false,
+    val analysis: ChartAnalysisResult = ChartAnalysisResult(),
+    val savedBiases: List<TimeframeBias> = emptyList(),
     val errorMessage: String? = null
 ) {
     val isServiceActive: Boolean
@@ -40,6 +46,8 @@ object OverlayStateHolder {
     private val _state = MutableStateFlow(OverlayTelemetry())
     val state: StateFlow<OverlayTelemetry> = _state.asStateFlow()
 
+    val biasStore = TimeframeBiasStore()
+
     fun update(transform: (OverlayTelemetry) -> OverlayTelemetry) {
         _state.update(transform)
     }
@@ -47,6 +55,40 @@ object OverlayStateHolder {
     fun setAlpha(alpha: Float) {
         val clamped = alpha.coerceIn(AppConstants.MIN_OVERLAY_ALPHA, AppConstants.MAX_OVERLAY_ALPHA)
         _state.update { it.copy(overlayAlpha = clamped) }
+    }
+
+    fun clearDrawings(reason: String = "Chart changing — stabilizing…") {
+        _state.update { current ->
+            current.copy(
+                isChartMoving = true,
+                analysis = ChartAnalysisResult(
+                    signal = current.analysis.signal.copy(reason = reason)
+                )
+            )
+        }
+    }
+
+    fun publishAnalysis(result: ChartAnalysisResult) {
+        if (result.status == com.example.analysis.AnalysisStatus.ANALYZED) {
+            val structLabel = result.latestChoch?.type?.name
+                ?: result.latestBos?.type?.name
+                ?: result.trendBias.name
+            biasStore.record(
+                symbol = result.symbol,
+                timeframe = result.timeframe,
+                bias = result.trendBias,
+                lastStructure = structLabel,
+                nowMs = result.analyzedAtMs
+            )
+        }
+        val biases = biasStore.allForSymbol(result.symbol)
+        _state.update { current ->
+            current.copy(
+                isChartMoving = false,
+                analysis = result,
+                savedBiases = biases
+            )
+        }
     }
 
     fun setError(message: String) {
@@ -71,6 +113,7 @@ object OverlayStateHolder {
                 status = if (keepError && current.errorMessage != null) MonitorStatus.ERROR else MonitorStatus.IDLE,
                 isOverlayVisible = true,
                 overlayAlpha = current.overlayAlpha,
+                savedBiases = current.savedBiases,
                 errorMessage = if (keepError) current.errorMessage else null
             )
         }
