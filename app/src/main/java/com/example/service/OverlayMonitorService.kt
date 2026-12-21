@@ -335,21 +335,11 @@ class OverlayMonitorService : Service() {
             return
         }
 
-        if (motion.hasChanged) {
-            // Immediately clear drawings on zoom, scroll, or chart change
-            stableStreak = 0
-            needsAnalysis = true
-            OverlayStateHolder.clearDrawings("Chart changing — waiting to stabilize…")
-        } else {
-            stableStreak++
-        }
-
-        val periodicRefreshDue = (now - lastAnalysisTimeMs) >= PERIODIC_REANALYZE_MS
-        if (stableStreak >= REQUIRED_STABLE_TICKS && (needsAnalysis || periodicRefreshDue)) {
-            if (isAnalysisInFlight.compareAndSet(false, true)) {
-                needsAnalysis = false
-                captureCleanFrameAndAnalyze()
-            }
+        // Price ticks must not erase drawings. Re-read on a fixed interval instead.
+        if (now - lastAnalysisTimeMs >= PERIODIC_REANALYZE_MS &&
+            isAnalysisInFlight.compareAndSet(false, true)
+        ) {
+            captureCleanFrameAndAnalyze()
         }
     }
 
@@ -387,6 +377,7 @@ class OverlayMonitorService : Service() {
                 }
 
                 if (bitmap == null || isShuttingDown) {
+                    lastAnalysisTimeMs = System.currentTimeMillis()
                     bitmap?.recycle()
                     isAnalysisInFlight.set(false)
                     return@postDelayed
@@ -761,8 +752,8 @@ class OverlayMonitorService : Service() {
 
     companion object {
         private const val POLL_INTERVAL_MS = 550L
-        private const val OVERLAY_HIDE_SETTLE_MS = 90L
+        private const val OVERLAY_HIDE_SETTLE_MS = 150L
         private const val REQUIRED_STABLE_TICKS = 2
-        private const val PERIODIC_REANALYZE_MS = 8000L
+        private const val PERIODIC_REANALYZE_MS = 4000L
     }
 }

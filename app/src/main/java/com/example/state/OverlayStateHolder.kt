@@ -68,7 +68,15 @@ object OverlayStateHolder {
         }
     }
 
+    private var failedReads = 0
+
     fun publishAnalysis(result: ChartAnalysisResult) {
+        val ok = result.status == com.example.analysis.AnalysisStatus.ANALYZED
+        failedReads = if (ok) 0 else failedReads + 1
+        // Keep the last good drawing through up to two failed reads.
+        if (!ok && failedReads <= 2 &&
+            _state.value.analysis.status == com.example.analysis.AnalysisStatus.ANALYZED
+        ) return
         if (result.status == com.example.analysis.AnalysisStatus.ANALYZED) {
             val structLabel = result.latestChoch?.type?.name
                 ?: result.latestBos?.type?.name
