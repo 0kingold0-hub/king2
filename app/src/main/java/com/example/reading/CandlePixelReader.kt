@@ -5,6 +5,13 @@ import com.example.analysis.RawCandlePixel
 import kotlin.math.max
 import kotlin.math.min
 
+data class CandleReadOutcome(
+    val candles: List<RawCandlePixel>,
+    val chromaticPixelCount: Int,
+    val rawRunCount: Int,
+    val diagnosticReason: String?
+)
+
 /**
  * Extracts individual bullish (teal/green) and bearish (red) candles from MT5 chart pixels.
  * Ignores dashed period separators, horizontal bid/ask lines, top-left OHLC text,
@@ -22,8 +29,20 @@ object CandlePixelReader {
         height: Int,
         region: ChartRegion,
         excludeFormingCandle: Boolean = true
-    ): List<RawCandlePixel> {
-        if (!region.isValid || pixels.size < width * height) return emptyList()
+    ): List<RawCandlePixel> = readClosedCandlesWithDiagnostics(
+        pixels, width, height, region, excludeFormingCandle
+    ).candles
+
+    fun readClosedCandlesWithDiagnostics(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        region: ChartRegion,
+        excludeFormingCandle: Boolean = true
+    ): CandleReadOutcome {
+        if (!region.isValid || pixels.size < width * height) {
+            return CandleReadOutcome(emptyList(), 0, 0, "Invalid chart bounds detected")
+        }
 
         val scanLeft = region.left + 2
         val scanRight = (region.priceAxisLeft - 6).coerceAtLeast(scanLeft + 1)
@@ -31,16 +50,18 @@ object CandlePixelReader {
         val scanBottom = (region.bottom - 4).coerceAtLeast(scanTop + 1)
         val scanW = scanRight - scanLeft
         val scanH = scanBottom - scanTop
-        if (scanW <= 20 || scanH <= 40) return emptyList()
+        if (scanW <= 20 || scanH <= 40) {
+            return CandleReadOutcome(emptyList(), 0, 0, "Chart area too small to scan")
+        }
 
-        // Top-left header text region to mask out ("BTCUSDm M5 / OHLC ...")
-        val headerRight = scanLeft + (scanW * 0.65f).toInt()
+        // Top-left header text region ("BTCUSDm M5 / OHLC ...") — skip only top-left corner text
+        val headerRight = scanLeft + (scanW * 0.62f).toInt()
         val headerBottom = region.headerBottom.coerceIn(scanTop, scanBottom)
 
-        // Build compact color class mask: 0=none, 1=bull(teal), 2=bear(red)
         val mask = ByteArray(scanW * scanH)
         val bullRowCounts = IntArray(scanH)
         val bearRowCounts = IntArray(scanH)
+        var totalChromatic = 0
 
         for (ry in 0 until scanH) {
             val y = scanTop + ry
@@ -51,12 +72,12 @@ object CandlePixelReader {
 
             for (rx in 0 until scanW) {
                 val x = scanLeft + rx
-                // Skip top-left symbol/OHLC overlay text
                 if (y <= headerBottom && x <= headerRight) continue
 
                 val cls = classifyCandlePixel(pixels[rowOffset + x])
                 if (cls != COLOR_NONE) {
                     mask[maskRowOffset + rx] = cls.toByte()
+                    totalChromatic++
                     if (cls == COLOR_BULL) bullInRow++ else bearInRow++
                 }
             }
@@ -64,8 +85,17 @@ object CandlePixelReader {
             bearRowCounts[ry] = bearInRow
         }
 
-        // Mask out horizontal bid/ask/order lines (same color spanning >= 30% of chart width on a row)
-        val lineThreshold = (scanW * 0.30f).toInt().coerceAtLeast(40)
+        if (totalChromatic < 20) {
+            return CandleReadOutcome(
+                candles = emptyList(),
+                chromaticPixelCount = totalChromatic,
+                rawRunCount = 0,
+                diagnosticReason = "No teal/red candle pixels found in chart area"
+            )
+        }
+
+        // Mask out horizontal bid/ask/order lines (same color spanning >= 28% of chart width on a row)
+        val lineThreshold = (scanW * 0.28f).toInt().coerceAtLeast(36)
         val isBullLineRow = BooleanArray(scanH) { bullRowCounts[it] >= lineThreshold }
         val isBearLineRow = BooleanArray(scanH) { bearRowCounts[it] >= lineThreshold }
 
@@ -78,7 +108,6 @@ object CandlePixelReader {
             for (rx in 0 until scanW) {
                 val cls = mask[maskRowOffset + rx].toInt()
                 if ((clearBull && cls == COLOR_BULL) || (clearBear && cls == COLOR_BEAR)) {
-                    // Keep pixel only if directly connected vertically inside an actual candle above AND below
                     val hasAbove = ry > 0 && mask[(ry - 1) * scanW + rx].toInt() == cls &&
                         !(clearBull && isBullLineRow[ry - 1]) &&
                         !(clearBear && isBearLineRow[ry - 1])
@@ -102,7 +131,6 @@ object CandlePixelReader {
             colCount[rx] = count
         }
 
-        // Group adjacent active columns into candle runs
         val runs = mutableListOf<IntRange>()
         var rx = 0
         while (rx < scanW) {
@@ -120,7 +148,6 @@ object CandlePixelReader {
         var index = 0
         for (run in runs) {
             val runWidth = run.last - run.first + 1
-            // Ignore ultra-wide non-candle blobs (e.g., stray banners or buttons)
             if (runWidth > (scanW * 0.08f).toInt().coerceAtLeast(36)) continue
 
             var minRy = scanH
@@ -147,13 +174,60 @@ object CandlePixelReader {
             }
 
             if (maxRy < minRy) continue
+
+            // Find the largest contiguous vertical segment (allow <=3px gap so a masked bid/ask line
+            // crossing a candle doesn't split it, while unrelated dashes far above/below are dropped).
+            var bestSegStart = -1
+            var bestSegEnd = -1
+            var curSegStart = -1
+            var curSegEnd = -1
+            var gap = 0
+            for (ry in minRy..maxRy) {
+                if (rowWidths[ry] > 0) {
+                    if (curSegStart == -1) {
+                        curSegStart = ry
+                        curSegEnd = ry
+                    } else if (gap <= 3) {
+                        curSegEnd = ry
+                    } else {
+                        if (curSegEnd - curSegStart > bestSegEnd - bestSegStart) {
+                            bestSegStart = curSegStart
+                            bestSegEnd = curSegEnd
+                        }
+                        curSegStart = ry
+                        curSegEnd = ry
+                    }
+                    gap = 0
+                } else if (curSegStart != -1) {
+                    gap++
+                }
+            }
+            if (curSegStart != -1 && curSegEnd - curSegStart > bestSegEnd - bestSegStart) {
+                bestSegStart = curSegStart
+                bestSegEnd = curSegEnd
+            }
+
+            if (bestSegStart == -1) continue
+            minRy = bestSegStart
+            maxRy = bestSegEnd
             val candleHeight = maxRy - minRy + 1
-            if (candleHeight < 3) continue
+            if (candleHeight < 5) continue
+
+            // Recompute color counts strictly inside the winning candle segment
+            bullPixels = 0
+            bearPixels = 0
+            for (ry in minRy..maxRy) {
+                val rowOff = ry * scanW
+                for (cx in run) {
+                    val cls = mask[rowOff + cx].toInt()
+                    if (cls == COLOR_BULL) bullPixels++ else if (cls == COLOR_BEAR) bearPixels++
+                }
+            }
+            val filledRows = (minRy..maxRy).count { rowWidths[it] > 0 }
+            if (filledRows < 5) continue
 
             val isBullish = bullPixels >= bearPixels
-            val maxRowWidth = rowWidths.maxOrNull() ?: 1
-
-            // Body rows: rows at least 60% as wide as the widest body row (or >= 2px for narrow candles)
+            val maxRowWidth = (minRy..maxRy).maxOfOrNull { rowWidths[it] } ?: 1
             val bodyWidthThreshold = when {
                 maxRowWidth >= 4 -> (maxRowWidth * 0.6f).toInt().coerceAtLeast(2)
                 maxRowWidth >= 2 -> 2
@@ -181,7 +255,6 @@ object CandlePixelReader {
             val bodyTopY = (scanTop + bodyTopRy).toFloat()
             val bodyBotY = (scanTop + bodyBotRy).toFloat()
 
-            // For bullish candle, close is at top (smaller Y); for bearish candle, open is at top (smaller Y)
             val openY = if (isBullish) bodyBotY else bodyTopY
             val closeY = if (isBullish) bodyTopY else bodyBotY
 
@@ -200,17 +273,28 @@ object CandlePixelReader {
             )
         }
 
-        // Exclude the rightmost forming candle so analysis only uses closed candles
-        return if (excludeFormingCandle && detected.size > 1) {
+        val finalCandles = if (excludeFormingCandle && detected.size > 1) {
             detected.dropLast(1)
         } else {
             detected
         }
+
+        val diag = when {
+            finalCandles.isEmpty() -> "0 closed candles extracted (chromatic=$totalChromatic, runs=${runs.size})"
+            else -> null
+        }
+
+        return CandleReadOutcome(
+            candles = finalCandles,
+            chromaticPixelCount = totalChromatic,
+            rawRunCount = runs.size,
+            diagnosticReason = diag
+        )
     }
 
     /**
-     * Classifies a pixel as MT5 bullish (teal/green) or bearish (red/coral),
-     * ignoring white/black/gray background, gridlines, and dashed vertical separators.
+     * Classifies a pixel as MT5 bullish (teal/green) or bearish (red/terracotta),
+     * tolerating JPEG/screen-capture compression while rejecting gray/white/black/separators.
      */
     internal fun classifyCandlePixel(argb: Int): Int {
         val r = (argb shr 16) and 0xFF
@@ -220,16 +304,17 @@ object CandlePixelReader {
         val minC = min(r, min(g, b))
         val chroma = maxC - minC
 
-        // Reject grayscale / near-white / near-black / dashed separators
-        if (chroma < 24) return COLOR_NONE
+        if (chroma < 20) return COLOR_NONE
 
-        // Bullish teal/green (MT5 light theme teal #008060 / #26A69A or dark theme lime #00E676)
-        if (g > r + 14 && g >= b - 18 && b < 225) {
+        // Bullish teal/green (MT5 #008060, #26A69A, #0E8A72, or dark mode lime)
+        // Reject cyan/sky-blue where blue clearly exceeds green.
+        if (g > r + 14 && g >= b - 4 && b < 210) {
             return COLOR_BULL
         }
 
-        // Bearish red/terracotta (MT5 light/dark red #D32F2F / #E53935 / #EF5350 / #FF5252)
-        if (r > g + 24 && r > b + 16) {
+        // Bearish red/coral (MT5 #D32F2F, #E53935, #C93A32, #EF5350)
+        // Reject yellow/gold/amber where green is far above blue.
+        if (r > g + 24 && r > b + 24 && (g - b) <= 32) {
             return COLOR_BEAR
         }
 

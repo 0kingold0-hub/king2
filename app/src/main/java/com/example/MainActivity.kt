@@ -67,7 +67,14 @@ class MainActivity : ComponentActivity() {
                     onToggleVisibility = viewModel::toggleVisibility,
                     onTogglePause = viewModel::togglePause,
                     onAlphaChanged = viewModel::setOverlayAlpha,
-                    onDismissBanner = viewModel::clearMessage
+                    onDismissBanner = viewModel::clearMessage,
+                    onToggleSmc = viewModel::toggleSmc,
+                    onToggleIct = viewModel::toggleIct,
+                    onToggleSr = viewModel::toggleSr,
+                    onToggleAlerts = viewModel::toggleAlerts,
+                    onSelectMode = viewModel::setSignalMode,
+                    onCloseActiveTrade = viewModel::closeActiveTrade,
+                    onClearJournal = viewModel::clearJournal
                 )
             }
         }

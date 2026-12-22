@@ -12,10 +12,15 @@ enum class SignalDirection {
     WAIT
 }
 
-enum class MarketBias {
-    BULLISH,
-    BEARISH,
-    NEUTRAL
+enum class SignalMode(val label: String, val minRiskReward: Double) {
+    SCALP("SCALP", 1.5),
+    NORMAL("NORMAL", 2.0)
+}
+
+enum class MarketBias(val label: String) {
+    BULLISH("Bullish"),
+    BEARISH("Bearish"),
+    RANGE("Range")
 }
 
 enum class StructureBreakType {
@@ -24,6 +29,25 @@ enum class StructureBreakType {
     CHOCH_BULL,
     CHOCH_BEAR
 }
+
+enum class DrawLineMode {
+    OFF,
+    WAITING_FIRST_POINT,
+    WAITING_SECOND_POINT
+}
+
+enum class TradeOutcome(val label: String) {
+    WIN("WIN"),
+    LOSS("LOSS")
+}
+
+data class StrategySettings(
+    val smcEnabled: Boolean = true,
+    val ictEnabled: Boolean = true,
+    val srEnabled: Boolean = true,
+    val signalMode: SignalMode = SignalMode.NORMAL,
+    val alertsEnabled: Boolean = true
+)
 
 data class ChartRegion(
     val left: Int,
@@ -100,9 +124,14 @@ data class Candle(
 ) {
     val bodyTopPrice: Double get() = maxOf(openPrice, closePrice)
     val bodyBottomPrice: Double get() = minOf(openPrice, closePrice)
-    val bodySize: Double get() = kotlin.math.abs(closePrice - openPrice)
-    val totalRange: Double get() = (highPrice - lowPrice).coerceAtLeast(0.0)
 }
+
+data class CandleAnchor(
+    val lastCandleX: Float,
+    val firstCandleX: Float,
+    val candleSpacingPx: Float,
+    val closedCandleCount: Int
+)
 
 data class SwingPoint(
     val candleIndex: Int,
@@ -126,6 +155,14 @@ data class StructureBreak(
 
     val isChoch: Boolean
         get() = type == StructureBreakType.CHOCH_BULL || type == StructureBreakType.CHOCH_BEAR
+
+    val shortLabel: String
+        get() = when (type) {
+            StructureBreakType.BOS_BULL -> "BOS ↑"
+            StructureBreakType.BOS_BEAR -> "BOS ↓"
+            StructureBreakType.CHOCH_BULL -> "CHoCH ↑"
+            StructureBreakType.CHOCH_BEAR -> "CHoCH ↓"
+        }
 }
 
 data class LiquiditySweep(
@@ -137,7 +174,15 @@ data class LiquiditySweep(
     val sweptY: Float,
     val extremePrice: Double,
     val extremeY: Float,
-    val isBullishSweep: Boolean // true = swept low & closed back above (bullish reversal fuel)
+    val isBullishSweep: Boolean
+)
+
+data class InducementPoint(
+    val candleIndex: Int,
+    val x: Float,
+    val price: Double,
+    val y: Float,
+    val isBullish: Boolean
 )
 
 data class FairValueGap(
@@ -164,6 +209,31 @@ data class OrderBlock(
     val isInvalidated: Boolean = false
 )
 
+data class OteZone(
+    val topPrice: Double,
+    val bottomPrice: Double,
+    val topY: Float,
+    val bottomY: Float,
+    val isBullish: Boolean
+)
+
+data class KillZoneInfo(
+    val name: String,
+    val timeLabel: String
+)
+
+data class SrZone(
+    val bottomPrice: Double,
+    val topPrice: Double,
+    val midPrice: Double,
+    val bottomY: Float,
+    val topY: Float,
+    val touches: Int,
+    val isResistance: Boolean,
+    val isFlipped: Boolean,
+    val firstX: Float
+)
+
 data class DealingRange(
     val highPrice: Double,
     val lowPrice: Double,
@@ -174,6 +244,36 @@ data class DealingRange(
     val isInDiscount: Boolean
 )
 
+data class AutoTrendLine(
+    val x1: Float,
+    val y1: Float,
+    val p1Price: Double,
+    val x2: Float,
+    val y2: Float,
+    val p2Price: Double,
+    val isUpperResistance: Boolean
+) {
+    fun projectedPriceAtX(x: Float): Double {
+        val dx = (x2 - x1).toDouble()
+        if (kotlin.math.abs(dx) < 1e-6) return p2Price
+        val slopePerPx = (p2Price - p1Price) / dx
+        return p1Price + slopePerPx * (x - x1).toDouble()
+    }
+}
+
+data class UserTrendLine(
+    val id: String,
+    val symbol: String,
+    val timeframe: String,
+    val p1Price: Double,
+    val p1OffsetFromLastCandle: Float,
+    val p2Price: Double,
+    val p2OffsetFromLastCandle: Float,
+    val createdAtMs: Long
+) {
+    val chartKey: String get() = "${symbol.uppercase()}_${timeframe.uppercase()}"
+}
+
 data class ChecklistItem(
     val label: String,
     val passed: Boolean
@@ -181,6 +281,7 @@ data class ChecklistItem(
 
 data class TradeSignal(
     val direction: SignalDirection = SignalDirection.WAIT,
+    val mode: SignalMode = SignalMode.NORMAL,
     val entryPrice: Double? = null,
     val stopLoss: Double? = null,
     val tp1: Double? = null,
@@ -190,7 +291,45 @@ data class TradeSignal(
     val checklist: List<ChecklistItem> = emptyList(),
     val checklistScore: Int = 0,
     val checklistMax: Int = 6,
-    val reason: String = "Waiting for valid chart frame"
+    val missingReasons: List<String> = emptyList(),
+    val reason: String = "Waiting for valid setup"
+)
+
+data class ActiveTrade(
+    val id: String,
+    val symbol: String,
+    val timeframe: String,
+    val mode: SignalMode,
+    val direction: SignalDirection,
+    val entryPrice: Double,
+    val stopLoss: Double,
+    val tp1: Double,
+    val tp2: Double,
+    val tp3: Double,
+    val riskRewardTp1: Double?,
+    val reason: String,
+    val openedAtMs: Long,
+    val tp1Hit: Boolean = false,
+    val tp2Hit: Boolean = false
+)
+
+data class JournalEntry(
+    val id: String,
+    val symbol: String,
+    val timeframe: String,
+    val mode: SignalMode,
+    val direction: SignalDirection,
+    val entryPrice: Double,
+    val stopLoss: Double,
+    val tp1: Double,
+    val tp2: Double,
+    val tp3: Double,
+    val outcome: TradeOutcome,
+    val exitReason: String,
+    val rMultiple: Double,
+    val reason: String,
+    val openedAtMs: Long,
+    val closedAtMs: Long
 )
 
 data class TimeframeBias(
@@ -209,15 +348,23 @@ data class ChartAnalysisResult(
     val symbol: String? = null,
     val timeframe: String? = null,
     val chartRegion: ChartRegion? = null,
+    val candleAnchor: CandleAnchor? = null,
     val candleCount: Int = 0,
+    val processingTimeMs: Long = 0L,
     val priceAxisFit: PriceAxisFit? = null,
-    val trendBias: MarketBias = MarketBias.NEUTRAL,
+    val trendBias: MarketBias = MarketBias.RANGE,
     val latestBos: StructureBreak? = null,
     val latestChoch: StructureBreak? = null,
     val latestSweep: LiquiditySweep? = null,
+    val inducement: InducementPoint? = null,
     val activeFvgs: List<FairValueGap> = emptyList(),
     val activeOrderBlocks: List<OrderBlock> = emptyList(),
+    val oteZone: OteZone? = null,
+    val killZone: KillZoneInfo? = null,
+    val supportZones: List<SrZone> = emptyList(),
+    val resistanceZones: List<SrZone> = emptyList(),
+    val autoTrendLines: List<AutoTrendLine> = emptyList(),
     val dealingRange: DealingRange? = null,
-    val signal: TradeSignal = TradeSignal(),
+    val signal: TradeSignal? = null,
     val analyzedAtMs: Long = 0L
 )

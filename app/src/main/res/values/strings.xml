@@ -1,12 +1,12 @@
 <resources>
     <string name="app_name">META SMC GOLD AI PRO</string>
-    <string name="phase_badge">PHASE 2</string>
-    <string name="subtitle_phase_2">On-Device MT5 Candle Reader &amp; ICT/SMC Overlay</string>
+    <string name="phase_badge">PRO</string>
+    <string name="subtitle_phase_2">Fast On-Device SMC · ICT · S/R · Trade Journal</string>
     <string name="section_permissions">Setup &amp; Permissions</string>
     <string name="section_controls">Session Controls</string>
-    <string name="section_signal">Latest Analysis Signal</string>
-    <string name="section_telemetry">Chart Reading &amp; Capture</string>
-    <string name="section_bias_memory">Saved Timeframe Bias</string>
+    <string name="section_signal">Active Trade &amp; Signal</string>
+    <string name="section_telemetry">Speed &amp; Chart Reading</string>
+    <string name="section_bias_memory">Timeframe Dashboard (M1–D1)</string>
     <string name="section_overlay">Overlay Appearance</string>
     <string name="section_scope">Deterministic Rules</string>
 
@@ -61,16 +61,20 @@
     <string name="metric_tp2">TP2</string>
     <string name="metric_tp3">TP3</string>
     <string name="metric_rr">R:R</string>
+    <string name="metric_lines">Auto / User Lines</string>
+    <string name="metric_processing_time">Process Time</string>
+    <string name="metric_kill_zone">Kill Zone</string>
+    <string name="tf_not_read">Not read</string>
 
     <string name="state_visible">Visible</string>
     <string name="state_hidden">Hidden</string>
     <string name="state_waiting">Waiting</string>
-    <string name="bias_empty">Switch timeframes inside MT5 to record per-timeframe structure bias.</string>
+    <string name="bias_empty">Open a timeframe in MT5 to update its row; others stay Not read.</string>
 
     <string name="alpha_label">Transparency (Window Alpha)</string>
     <string name="alpha_hint">Default 0.80 keeps MT5 readable and touchable through thin SMC drawings.</string>
 
-    <string name="scope_body">On-device pixel candle reading &amp; ML Kit OCR only. Signals require Sweep → CHoCH → FVG/OB return in the correct Premium/Discount half (min R:R 1:2). Checklist score is NOT a win probability. No trade execution, no fake values, no paid APIs.</string>
+    <string name="scope_body">On-device pixel reading &amp; region-only ML Kit OCR. Toggle SMC, ICT, or S/R anytime. SCALP uses min R:R 1:1.5; NORMAL adds HTF agreement and min R:R 1:2. One frozen active trade at a time; SL and TP in the same candle count as a loss. No trade execution, no daily loss limit.</string>
     <string name="error_overlay_permission_required">Grant Display Over Other Apps permission before starting monitoring.</string>
     <string name="error_mt5_not_installed">MetaTrader 5 (net.metaquotes.metatrader5) is not installed on this device.</string>
     <string name="error_capture_cancelled">Screen capture consent was cancelled.</string>

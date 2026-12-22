@@ -15,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,25 +38,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -70,6 +66,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -84,16 +83,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.analysis.ActiveTrade
 import com.example.analysis.AnalysisStatus
 import com.example.analysis.ChartAnalysisResult
 import com.example.analysis.MarketBias
 import com.example.analysis.SignalDirection
-import com.example.analysis.TimeframeBias
-import com.example.analysis.TimeframeBiasStore
+import com.example.analysis.SignalMode
+import com.example.analysis.TimeframeDashboardRow
 import com.example.state.AppConstants
 import com.example.state.MonitorStatus
 import com.example.state.OverlayTelemetry
@@ -112,6 +113,7 @@ import com.example.ui.theme.SignalCyan
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSecondary
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -126,21 +128,34 @@ fun MainScreen(
     onToggleVisibility: () -> Unit,
     onTogglePause: () -> Unit,
     onAlphaChanged: (Float) -> Unit,
-    onDismissBanner: () -> Unit
+    onDismissBanner: () -> Unit,
+    onToggleSmc: () -> Unit,
+    onToggleIct: () -> Unit,
+    onToggleSr: () -> Unit,
+    onToggleAlerts: () -> Unit,
+    onSelectMode: (SignalMode) -> Unit,
+    onCloseActiveTrade: () -> Unit,
+    onClearJournal: () -> Unit
 ) {
     val scrollState = rememberScrollState()
     val bannerMessage = telemetry.errorMessage ?: checks.transientMessage
+    var dialogContent by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    dialogContent?.let { (title, body) ->
+        TradeReasonDialog(title = title, body = body, onDismiss = { dialogContent = null })
+    }
+
+    val suggestedSlDist = telemetry.activeTrade?.let { abs(it.entryPrice - it.stopLoss) }
+        ?: telemetry.analysis.signal?.let { s ->
+            if (s.entryPrice != null && s.stopLoss != null) abs(s.entryPrice - s.stopLoss) else null
+        }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF15191F),
-                        ObsidianBg,
-                        ObsidianBg
-                    )
+                    colors = listOf(Color(0xFF15191F), ObsidianBg, ObsidianBg)
                 )
             )
     ) {
@@ -150,10 +165,7 @@ fun MainScreen(
                 .height(240.dp)
                 .background(
                     Brush.radialGradient(
-                        colors = listOf(
-                            GoldPrimary.copy(alpha = 0.14f),
-                            Color.Transparent
-                        ),
+                        colors = listOf(GoldPrimary.copy(alpha = 0.14f), Color.Transparent),
                         radius = 650f
                     )
                 )
@@ -202,9 +214,35 @@ fun MainScreen(
                     onTogglePause = onTogglePause
                 )
 
-                SignalSummaryCard(analysis = telemetry.analysis, isChartMoving = telemetry.isChartMoving)
+                StrategySettingsCard(
+                    settings = telemetry.settings,
+                    onToggleSmc = onToggleSmc,
+                    onToggleIct = onToggleIct,
+                    onToggleSr = onToggleSr,
+                    onToggleAlerts = onToggleAlerts,
+                    onSelectMode = onSelectMode
+                )
 
-                SavedBiasMemoryCard(savedBiases = telemetry.savedBiases)
+                SignalSummaryCard(
+                    analysis = telemetry.analysis,
+                    activeTrade = telemetry.activeTrade,
+                    onCloseActiveTrade = onCloseActiveTrade,
+                    onTradeClick = { title, body -> dialogContent = title to body }
+                )
+
+                MultiTimeframeDashboardCard(
+                    symbol = telemetry.analysis.symbol,
+                    rows = telemetry.dashboardRows
+                )
+
+                TradeJournalCard(
+                    summary = telemetry.journalSummary,
+                    entries = telemetry.journalEntries,
+                    onClearJournal = onClearJournal,
+                    onTradeSelected = { title, body -> dialogContent = title to body }
+                )
+
+                LotSizeCalculatorCard(suggestedSlDistance = suggestedSlDist)
 
                 TelemetryCard(telemetry = telemetry)
 
@@ -353,15 +391,11 @@ private fun HeaderSection(telemetry: OverlayTelemetry) {
 @Composable
 private fun SignalSummaryCard(
     analysis: ChartAnalysisResult,
-    isChartMoving: Boolean
+    activeTrade: ActiveTrade?,
+    onCloseActiveTrade: () -> Unit,
+    onTradeClick: (title: String, body: String) -> Unit
 ) {
     val sig = analysis.signal
-    val (sigColor, sigBg) = when (sig.direction) {
-        SignalDirection.BUY -> EmeraldOk to EmeraldContainer
-        SignalDirection.SELL -> CrimsonError to CrimsonContainer
-        SignalDirection.WAIT -> GoldPrimary to MaterialTheme.colorScheme.surfaceVariant
-    }
-
     Surface(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -382,7 +416,7 @@ private fun SignalSummaryCard(
             ) {
                 SectionHeader(
                     title = stringResource(R.string.section_signal),
-                    icon = Icons.Outlined.CandlestickChart
+                    icon = Icons.Filled.Star
                 )
                 val symTf = listOfNotNull(analysis.symbol, analysis.timeframe).joinToString(" · ")
                 if (symTf.isNotEmpty()) {
@@ -394,10 +428,62 @@ private fun SignalSummaryCard(
                 }
             }
 
-            if (analysis.status == AnalysisStatus.CANNOT_READ) {
+            if (activeTrade != null) {
+                val isBuy = activeTrade.direction == SignalDirection.BUY
+                val tradeColor = if (isBuy) EmeraldOk else CrimsonError
+                val tradeBg = if (isBuy) EmeraldContainer else CrimsonContainer
                 Surface(
-                    color = CrimsonContainer,
-                    border = BorderStroke(1.dp, CrimsonError.copy(alpha = 0.7f)),
+                    color = tradeBg,
+                    border = BorderStroke(1.dp, tradeColor.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onTradeClick(
+                                "${activeTrade.symbol} ${activeTrade.timeframe} · ${activeTrade.direction.name} LIVE",
+                                "Frozen levels (never moved)\nMode: ${activeTrade.mode.label}\nEntry: ${fmtPrice(activeTrade.entryPrice)}\nSL: ${fmtPrice(activeTrade.stopLoss)}\nTP1: ${fmtPrice(activeTrade.tp1)}${if (activeTrade.tp1Hit) " (HIT)" else ""}\nTP2: ${fmtPrice(activeTrade.tp2)}${if (activeTrade.tp2Hit) " (HIT)" else ""}\nTP3: ${fmtPrice(activeTrade.tp3)}\n\nWhy: ${activeTrade.reason}"
+                            )
+                        }
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${activeTrade.direction.name} LIVE · ${activeTrade.mode.label}",
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = tradeColor
+                            )
+                            Text("Tap for why", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            MiniStat(stringResource(R.string.metric_entry), fmtPrice(activeTrade.entryPrice))
+                            MiniStat(stringResource(R.string.metric_sl), fmtPrice(activeTrade.stopLoss))
+                            MiniStat(stringResource(R.string.metric_rr), activeTrade.riskRewardTp1?.let { String.format(Locale.US, "1:%.1f", it) } ?: "—")
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            MiniStat(stringResource(R.string.metric_tp1), fmtPrice(activeTrade.tp1) + if (activeTrade.tp1Hit) " ✓" else "")
+                            MiniStat(stringResource(R.string.metric_tp2), fmtPrice(activeTrade.tp2) + if (activeTrade.tp2Hit) " ✓" else "")
+                            MiniStat(stringResource(R.string.metric_tp3), fmtPrice(activeTrade.tp3))
+                        }
+                        Text(activeTrade.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = onCloseActiveTrade, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("Close trade", color = CrimsonError, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+                return@Column
+            }
+
+            if (analysis.status == AnalysisStatus.CANNOT_READ || sig == null) {
+                // Never show a fake signal badge or checklist score when 0 candles / unreadable!
+                Surface(
+                    color = if (analysis.status == AnalysisStatus.CANNOT_READ) CrimsonContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(
+                        1.dp,
+                        if (analysis.status == AnalysisStatus.CANNOT_READ) CrimsonError.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline
+                    ),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -407,18 +493,25 @@ private fun SignalSummaryCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Warning,
+                            imageVector = if (analysis.status == AnalysisStatus.CANNOT_READ) Icons.Filled.Warning else Icons.Outlined.Info,
                             contentDescription = stringResource(R.string.cd_warning_icon),
-                            tint = CrimsonError,
+                            tint = if (analysis.status == AnalysisStatus.CANNOT_READ) CrimsonError else TextSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = analysis.message ?: stringResource(R.string.cannot_read_chart),
+                            text = analysis.message ?: stringResource(R.string.analysis_waiting_chart),
                             style = MaterialTheme.typography.labelMedium,
-                            color = CrimsonText
+                            color = if (analysis.status == AnalysisStatus.CANNOT_READ) CrimsonText else TextSecondary
                         )
                     }
                 }
+                return@Column
+            }
+
+            val (sigColor, sigBg) = when (sig.direction) {
+                SignalDirection.BUY -> EmeraldOk to EmeraldContainer
+                SignalDirection.SELL -> CrimsonError to CrimsonContainer
+                SignalDirection.WAIT -> GoldPrimary to MaterialTheme.colorScheme.surfaceVariant
             }
 
             Row(
@@ -432,7 +525,7 @@ private fun SignalSummaryCard(
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
-                        text = if (isChartMoving) "READING" else sig.direction.name,
+                        text = sig.direction.name,
                         fontFamily = MonoFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
@@ -488,7 +581,7 @@ private fun SignalSummaryCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = if (item.passed) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                imageVector = if (item.passed) Icons.Outlined.CheckCircle else Icons.Filled.Close,
                                 contentDescription = null,
                                 tint = if (item.passed) EmeraldOk else TextMuted,
                                 modifier = Modifier.size(15.dp)
@@ -507,61 +600,105 @@ private fun SignalSummaryCard(
 }
 
 @Composable
-private fun SavedBiasMemoryCard(savedBiases: List<TimeframeBias>) {
+private fun MultiTimeframeDashboardCard(
+    symbol: String?,
+    rows: List<TimeframeDashboardRow>
+) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         shape = MaterialTheme.shapes.large,
         tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("mtf_dashboard_card")
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SectionHeader(
-                title = stringResource(R.string.section_bias_memory),
-                icon = Icons.Filled.Schedule
-            )
-
-            if (savedBiases.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.bias_empty),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionHeader(
+                    title = stringResource(R.string.section_bias_memory),
+                    icon = Icons.Filled.DateRange
                 )
-            } else {
-                savedBiases.forEach { item ->
-                    val biasColor = when (item.bias) {
-                        MarketBias.BULLISH -> EmeraldOk
-                        MarketBias.BEARISH -> CrimsonError
-                        MarketBias.NEUTRAL -> TextSecondary
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "${item.symbol} ${item.timeframe}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = item.bias.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = biasColor
-                            )
-                        }
+                if (!symbol.isNullOrBlank()) {
+                    Text(
+                        text = symbol,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SignalCyan
+                    )
+                }
+            }
+
+            rows.forEachIndexed { idx, row ->
+                if (idx > 0) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                }
+                val biasColor = when (row.bias) {
+                    MarketBias.BULLISH -> EmeraldOk
+                    MarketBias.BEARISH -> CrimsonError
+                    MarketBias.RANGE -> GoldPrimary
+                    null -> TextMuted
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = row.timeframe,
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.width(42.dp)
+                    )
+                    if (!row.isRead) {
                         Text(
-                            text = TimeframeBiasStore.formatAge(item.updatedAtMs),
+                            text = stringResource(R.string.tf_not_read),
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted
+                            color = TextMuted,
+                            modifier = Modifier.weight(1f),
+                            textAlign = TextAlign.End
+                        )
+                    } else {
+                        Text(
+                            text = row.bias?.label ?: "Range",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = biasColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = row.lastStructure ?: "—",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 11.sp,
+                            color = SignalCyan,
+                            modifier = Modifier.width(68.dp),
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = row.ageText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                            modifier = Modifier.width(62.dp),
+                            textAlign = TextAlign.End
                         )
                     }
                 }
             }
+
+            Text(
+                text = stringResource(R.string.bias_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted
+            )
         }
     }
 }
@@ -664,7 +801,7 @@ private fun SessionControlsCard(
         ) {
             SectionHeader(
                 title = stringResource(R.string.section_controls),
-                icon = Icons.Filled.Layers
+                icon = Icons.Filled.Settings
             )
 
             Button(
@@ -702,7 +839,7 @@ private fun SessionControlsCard(
                         .heightIn(min = 48.dp)
                         .testTag("open_mt5_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(stringResource(R.string.btn_open_mt5), style = MaterialTheme.typography.labelLarge)
                 }
@@ -726,7 +863,7 @@ private fun SessionControlsCard(
                         .heightIn(min = 48.dp)
                         .testTag("stop_monitoring_button")
                 ) {
-                    Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(stringResource(R.string.btn_stop_monitoring), style = MaterialTheme.typography.labelLarge)
                 }
@@ -748,7 +885,7 @@ private fun SessionControlsCard(
                             .testTag("toggle_visibility_button")
                     ) {
                         Icon(
-                            imageVector = if (telemetry.isOverlayVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            imageVector = if (telemetry.isOverlayVisible) Icons.Filled.Close else Icons.Filled.Check,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -771,7 +908,7 @@ private fun SessionControlsCard(
                     ) {
                         val isPaused = telemetry.status == MonitorStatus.PAUSED
                         Icon(
-                            imageVector = if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                            imageVector = if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Refresh,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -805,7 +942,7 @@ private fun TelemetryCard(telemetry: OverlayTelemetry) {
         ) {
             SectionHeader(
                 title = stringResource(R.string.section_telemetry),
-                icon = Icons.Outlined.Layers
+                icon = Icons.Outlined.Info
             )
 
             Row(
@@ -815,13 +952,13 @@ private fun TelemetryCard(telemetry: OverlayTelemetry) {
                 MetricTile(
                     label = stringResource(R.string.metric_candles_read),
                     value = analysis.candleCount.toString(),
-                    accent = if (analysis.candleCount >= 30) EmeraldOk else GoldPrimary,
+                    accent = if (analysis.candleCount >= 20) EmeraldOk else GoldPrimary,
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(
-                    label = stringResource(R.string.metric_price_fit),
-                    value = analysis.priceAxisFit?.let { String.format(Locale.US, "%.4f", it.rSquared) } ?: "—",
-                    accent = if (analysis.priceAxisFit?.isReliable == true) SignalCyan else TextSecondary,
+                    label = stringResource(R.string.metric_processing_time),
+                    value = if (analysis.processingTimeMs > 0) "${analysis.processingTimeMs} ms" else "—",
+                    accent = if (analysis.processingTimeMs in 1..1000) EmeraldOk else GoldPrimary,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -831,15 +968,15 @@ private fun TelemetryCard(telemetry: OverlayTelemetry) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 MetricTile(
-                    label = stringResource(R.string.metric_zones),
-                    value = "${analysis.activeFvgs.size} / ${analysis.activeOrderBlocks.size}",
-                    accent = GoldPrimary,
+                    label = stringResource(R.string.metric_price_fit),
+                    value = analysis.priceAxisFit?.let { String.format(Locale.US, "%.4f", it.rSquared) } ?: "—",
+                    accent = if (analysis.priceAxisFit?.isReliable == true) SignalCyan else TextSecondary,
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(
-                    label = stringResource(R.string.metric_frame_size),
-                    value = telemetry.formattedFrameSize,
-                    accent = SignalCyan,
+                    label = stringResource(R.string.metric_kill_zone),
+                    value = analysis.killZone?.let { "${it.name} ${it.timeLabel}" } ?: "N/A",
+                    accent = if (analysis.killZone != null) SignalCyan else TextMuted,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -850,9 +987,9 @@ private fun TelemetryCard(telemetry: OverlayTelemetry) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                MiniStat(stringResource(R.string.metric_frame_count), telemetry.frameCount.toString())
-                MiniStat(stringResource(R.string.metric_change_count), telemetry.changeCount.toString())
-                MiniStat(stringResource(R.string.metric_resizes), telemetry.resizeCount.toString())
+                MiniStat("S/R", "${analysis.supportZones.size}S / ${analysis.resistanceZones.size}R")
+                MiniStat("FVG / OB", "${analysis.activeFvgs.size} / ${analysis.activeOrderBlocks.size}")
+                MiniStat("Lines", "${analysis.autoTrendLines.size} / ${telemetry.userTrendLines.size}")
                 MiniStat(
                     stringResource(R.string.metric_alpha),
                     "${(telemetry.overlayAlpha * 100).roundToInt()}%"
@@ -921,7 +1058,7 @@ private fun OverlayAppearanceCard(alpha: Float, onAlphaChanged: (Float) -> Unit)
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                SectionHeader(title = stringResource(R.string.section_overlay), icon = Icons.Filled.Tune)
+                SectionHeader(title = stringResource(R.string.section_overlay), icon = Icons.Filled.Settings)
                 Text(
                     text = String.format(Locale.US, "%.2f (%d%%)", alpha, (alpha * 100).roundToInt()),
                     style = MaterialTheme.typography.labelMedium,
@@ -967,10 +1104,10 @@ private fun PermissionsCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            SectionHeader(title = stringResource(R.string.section_permissions), icon = Icons.Filled.Security)
+            SectionHeader(title = stringResource(R.string.section_permissions), icon = Icons.Filled.Lock)
 
             CheckItemRow(
-                icon = if (checks.hasOverlayPermission) Icons.Filled.CheckCircle else Icons.Outlined.Layers,
+                icon = if (checks.hasOverlayPermission) Icons.Filled.CheckCircle else Icons.Filled.Warning,
                 iconTint = if (checks.hasOverlayPermission) EmeraldOk else AmberWarn,
                 title = stringResource(R.string.perm_overlay_title),
                 subtitle = stringResource(R.string.perm_overlay_desc),
@@ -999,7 +1136,7 @@ private fun PermissionsCard(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
 
             CheckItemRow(
-                icon = if (checks.isMt5Installed) Icons.Filled.CheckCircle else Icons.Outlined.CandlestickChart,
+                icon = if (checks.isMt5Installed) Icons.Filled.CheckCircle else Icons.Outlined.Info,
                 iconTint = if (checks.isMt5Installed) EmeraldOk else TextSecondary,
                 title = stringResource(R.string.mt5_title),
                 subtitle = stringResource(R.string.mt5_package),

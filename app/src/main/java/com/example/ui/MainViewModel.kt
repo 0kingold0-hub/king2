@@ -33,6 +33,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val checks: StateFlow<DeviceChecks> = _checks.asStateFlow()
 
     init {
+        OverlayStateHolder.initPersistence(application)
         refreshChecks()
     }
 
@@ -139,4 +140,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _checks.update { it.copy(transientMessage = null) }
         OverlayStateHolder.clearError()
     }
+
+    fun toggleSmc() = OverlayStateHolder.toggleSmc()
+    fun toggleIct() = OverlayStateHolder.toggleIct()
+    fun toggleSr() = OverlayStateHolder.toggleSr()
+    fun toggleAlerts() = OverlayStateHolder.toggleAlerts()
+    fun setSignalMode(mode: com.example.analysis.SignalMode) = OverlayStateHolder.setSignalMode(mode)
+    fun closeActiveTrade() = OverlayStateHolder.closeActiveTradeManually()
+    fun clearJournal() = OverlayStateHolder.clearJournal()
 }

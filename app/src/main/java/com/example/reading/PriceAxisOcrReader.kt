@@ -7,51 +7,94 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 data class OcrReadResult(
     val symbol: String?,
     val timeframe: String?,
-    val priceSamples: List<PriceAxisSample>
+    val priceSamples: List<PriceAxisSample>,
+    val timeAxisText: String? = null
 )
 
 /**
- * On-device ML Kit Text Recognition reader for MT5 price axis labels, symbol, and timeframe.
- * Runs completely free & offline using the bundled ML Kit Latin model.
+ * Fast parallel on-device ML Kit Text Recognition reader.
+ * OCRs ONLY the small cropped strips needed (price axis, header symbol/TF, and optional time axis).
+ * Reuses cached symbol/timeframe when only a new candle closed to stay well under 1 second.
  */
 class PriceAxisOcrReader {
 
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    suspend fun readAxisAndHeader(fullBitmap: Bitmap, region: ChartRegion): OcrReadResult {
+    suspend fun readNeededRegions(
+        fullBitmap: Bitmap,
+        region: ChartRegion,
+        readHeader: Boolean,
+        readTimeAxis: Boolean,
+        cachedSymbol: String?,
+        cachedTimeframe: String?
+    ): OcrReadResult = coroutineScope {
         val axisLeft = region.priceAxisLeft.coerceIn(0, fullBitmap.width - 1)
         val axisTop = region.top.coerceIn(0, fullBitmap.height - 1)
         val axisWidth = (fullBitmap.width - axisLeft).coerceAtLeast(1)
         val axisHeight = (region.bottom - axisTop).coerceIn(1, fullBitmap.height - axisTop)
 
-        val axisCrop = Bitmap.createBitmap(fullBitmap, axisLeft, axisTop, axisWidth, axisHeight)
-        val axisSamples = try {
-            val result = processBitmap(axisCrop)
-            parsePriceSamples(result, axisTop)
-        } finally {
-            axisCrop.recycle()
+        val axisDeferred = async {
+            val crop = Bitmap.createBitmap(fullBitmap, axisLeft, axisTop, axisWidth, axisHeight)
+            try {
+                parsePriceSamples(processBitmap(crop), axisTop)
+            } finally {
+                crop.recycle()
+            }
         }
 
-        val headerWidth = (region.priceAxisLeft * 0.68f).toInt().coerceIn(1, fullBitmap.width)
-        val headerHeight = (region.headerBottom - axisTop + 20).coerceIn(24, fullBitmap.height - axisTop)
-        val headerCrop = Bitmap.createBitmap(fullBitmap, 0, axisTop, headerWidth, headerHeight)
-        val (symbol, timeframe) = try {
-            val headerResult = processBitmap(headerCrop)
-            parseSymbolAndTimeframe(headerResult.text)
-        } finally {
-            headerCrop.recycle()
+        val headerDeferred = if (readHeader) {
+            async {
+                val hw = (region.priceAxisLeft * 0.65f).toInt().coerceIn(1, fullBitmap.width)
+                val hh = (region.headerBottom - axisTop + 18).coerceIn(24, fullBitmap.height - axisTop)
+                val crop = Bitmap.createBitmap(fullBitmap, 0, axisTop, hw, hh)
+                try {
+                    parseSymbolAndTimeframe(processBitmap(crop).text)
+                } finally {
+                    crop.recycle()
+                }
+            }
+        } else {
+            null
         }
 
-        return OcrReadResult(
-            symbol = symbol,
-            timeframe = timeframe,
-            priceSamples = axisSamples
+        val timeDeferred = if (readTimeAxis) {
+            async {
+                val ty = region.bottom.coerceIn(0, fullBitmap.height - 2)
+                val th = ((fullBitmap.height * 0.045f).toInt()).coerceIn(20, fullBitmap.height - ty)
+                val tx = (region.priceAxisLeft * 0.45f).toInt().coerceIn(0, fullBitmap.width - 2)
+                val tw = (region.priceAxisLeft - tx).coerceIn(16, fullBitmap.width - tx)
+                if (th >= 16 && tw >= 16) {
+                    val crop = Bitmap.createBitmap(fullBitmap, tx, ty, tw, th)
+                    try {
+                        processBitmap(crop).text
+                    } finally {
+                        crop.recycle()
+                    }
+                } else {
+                    null
+                }
+            }
+        } else {
+            null
+        }
+
+        val priceSamples = axisDeferred.await()
+        val (sym, tf) = headerDeferred?.await() ?: (cachedSymbol to cachedTimeframe)
+        val timeText = timeDeferred?.await()
+
+        OcrReadResult(
+            symbol = sym ?: cachedSymbol,
+            timeframe = tf ?: cachedTimeframe,
+            priceSamples = priceSamples,
+            timeAxisText = timeText
         )
     }
 
@@ -59,20 +102,12 @@ class PriceAxisOcrReader {
         suspendCancellableCoroutine { cont ->
             val input = InputImage.fromBitmap(bitmap, 0)
             recognizer.process(input)
-                .addOnSuccessListener { text ->
-                    if (cont.isActive) cont.resume(text)
-                }
-                .addOnFailureListener {
-                    if (cont.isActive) cont.resume(Text("", emptyList<Text.TextBlock>()))
-                }
+                .addOnSuccessListener { text -> if (cont.isActive) cont.resume(text) }
+                .addOnFailureListener { if (cont.isActive) cont.resume(Text("", emptyList<Text.TextBlock>())) }
         }
 
     fun close() {
-        try {
-            recognizer.close()
-        } catch (_: Exception) {
-            // Safe close
-        }
+        try { recognizer.close() } catch (_: Exception) { }
     }
 
     companion object {
@@ -85,7 +120,6 @@ class PriceAxisOcrReader {
             for (block in text.textBlocks) {
                 for (line in block.lines) {
                     val raw = line.text.trim()
-                    // Ignore countdown timers like "00:11" or timestamps
                     if (raw.contains(":") || raw.isEmpty()) continue
                     val normalized = raw
                         .replace(" ", "")
@@ -98,8 +132,7 @@ class PriceAxisOcrReader {
                     val value = match.value.toDoubleOrNull() ?: continue
                     val box = line.boundingBox ?: continue
                     if (value <= 0.0) continue
-                    val yCenter = yOffset + box.exactCenterY()
-                    samples.add(PriceAxisSample(price = value, yCenter = yCenter))
+                    samples.add(PriceAxisSample(price = value, yCenter = yOffset + box.exactCenterY()))
                 }
             }
             return samples

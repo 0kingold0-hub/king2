@@ -14,18 +14,20 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.example.analysis.AnalysisStatus
+import com.example.analysis.DrawLineMode
 import com.example.analysis.MarketBias
 import com.example.analysis.SignalDirection
-import com.example.analysis.TimeframeBiasStore
+import com.example.analysis.SignalMode
 import com.example.state.MonitorStatus
+import com.example.state.OverlayStateHolder
 import com.example.state.OverlayTelemetry
 import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Single small collapsible draggable bubble + compact signal card overlay.
- * Anchored by default at the bottom-left safe area above the time axis so it never
- * covers MetaTrader 5 SELL/BUY buttons or the right price axis.
+ * Small collapsible draggable bubble kept in bottom-left safe area (never covers recent candles,
+ * right price axis, or top SELL/BUY buttons).
+ * Expanded tabs: Signal | TFs | Tools. Tap active trade box to view full "Why" details.
  */
 class ControlBubbleOverlay(
     private val context: Context,
@@ -33,6 +35,8 @@ class ControlBubbleOverlay(
     private val layoutParams: WindowManager.LayoutParams,
     private val onToggleVisibility: () -> Unit,
     private val onTogglePause: () -> Unit,
+    private val onToggleDrawLine: () -> Unit,
+    private val onDeleteLastLine: () -> Unit,
     private val onStop: () -> Unit
 ) {
     private val density = context.resources.displayMetrics.density
@@ -42,6 +46,7 @@ class ControlBubbleOverlay(
     private val surfaceBtn = Color.parseColor("#1E293B")
     private val goldColor = Color.parseColor("#E5B84B")
     private val tealColor = Color.parseColor("#14B8A6")
+    private val blueColor = Color.parseColor("#3B82F6")
     private val crimsonColor = Color.parseColor("#EF4444")
     private val crimsonBg = Color.parseColor("#471717")
     private val amberColor = Color.parseColor("#F59E0B")
@@ -49,7 +54,9 @@ class ControlBubbleOverlay(
     private val textPrimary = Color.parseColor("#E8ECF1")
     private val textSecondary = Color.parseColor("#94A3B8")
 
-    private var isExpanded = false
+    private enum class Tab { SIGNAL, TFS, TOOLS }
+    private var activeTab = Tab.SIGNAL
+    private var showFullWhy = false
 
     private val collapsedPill: LinearLayout
     private val collapsedDot: View
@@ -58,80 +65,85 @@ class ControlBubbleOverlay(
     private val expandedCard: LinearLayout
     private val cardDot: View
     private val cardTitle: TextView
+    private val tabSignalBtn: Button
+    private val tabTfsBtn: Button
+    private val tabToolsBtn: Button
+
+    private val signalPane: LinearLayout
+    private val warningBanner: TextView
+    private val signalRow: LinearLayout
     private val signalBadge: TextView
     private val checklistText: TextView
-    private val biasAgeText: TextView
-    private val warningBanner: TextView
     private val levelsText: TextView
     private val reasonText: TextView
     private val statsText: TextView
+
+    private val tfsPane: LinearLayout
+    private val toolsPane: LinearLayout
+    private val smcBtn: Button
+    private val ictBtn: Button
+    private val srBtn: Button
+    private val modeBtn: Button
+    private val alertsBtn: Button
+    private val drawLineBtn: Button
+    private val deleteLineBtn: Button
+    private val closeTradeBtn: Button
     private val showHideBtn: Button
     private val pauseResumeBtn: Button
 
-    val rootView: LinearLayout = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-    }
+    val rootView: LinearLayout = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
     init {
-        // --- Collapsed compact bubble ---
         collapsedPill = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(48)
-            setPadding(dp(12), dp(6), dp(14), dp(6))
+            setPadding(dp(11), dp(6), dp(12), dp(6))
             background = roundedRect(bgColor, dp(24), goldColor, dp(1))
             elevation = dp(8).toFloat()
         }
-
         collapsedDot = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(7) }
-            background = circle(amberColor)
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(6) }
+            background = circle(goldColor)
         }
-
         collapsedText = TextView(context).apply {
-            text = "SMC · WAIT"
+            text = "SMC"
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             maxLines = 1
         }
-
         collapsedPill.addView(collapsedDot)
         collapsedPill.addView(collapsedText)
-        attachDragOrClickListener(collapsedPill) {
-            setExpanded(true)
-        }
+        attachDragOrClickListener(collapsedPill) { setExpanded(true) }
 
-        // --- Expanded compact card ---
         expandedCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(10))
+            setPadding(dp(9), dp(5), dp(9), dp(7))
             background = roundedRect(bgColor, dp(14), borderColor, dp(1))
             elevation = dp(10).toFloat()
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(228), LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(dp(244), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
+        // Header
         val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(48)
         }
-
         cardDot = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(7) }
-            background = circle(amberColor)
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(6) }
+            background = circle(goldColor)
         }
-
         cardTitle = TextView(context).apply {
             text = "SMC"
             setTextColor(goldColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             maxLines = 1
         }
-
         val collapseBtn = TextView(context).apply {
             text = "—"
             gravity = Gravity.CENTER
@@ -141,124 +153,201 @@ class ControlBubbleOverlay(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.DEFAULT_BOLD
             background = roundedRect(surfaceBtn, dp(10), borderColor, dp(1))
-            contentDescription = "Collapse overlay bubble"
+            contentDescription = "Collapse bubble"
             setOnClickListener { setExpanded(false) }
         }
-
         headerRow.addView(cardDot)
         headerRow.addView(cardTitle)
         headerRow.addView(collapseBtn)
         attachDragOrClickListener(headerRow, null)
         expandedCard.addView(headerRow)
 
-        val signalRow = LinearLayout(context).apply {
+        // Tabs: Signal | TFs | Tools
+        val tabRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5)
+            }
+        }
+        tabSignalBtn = miniButton("Signal", goldColor, Color.parseColor("#1A1405"), goldColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
+            setOnClickListener { activeTab = Tab.SIGNAL; refreshTabUi() }
+        }
+        tabTfsBtn = miniButton("TFs", surfaceBtn, textPrimary, borderColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
+            setOnClickListener { activeTab = Tab.TFS; refreshTabUi() }
+        }
+        tabToolsBtn = miniButton("Tools", surfaceBtn, textPrimary, borderColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+            setOnClickListener { activeTab = Tab.TOOLS; refreshTabUi() }
+        }
+        tabRow.addView(tabSignalBtn)
+        tabRow.addView(tabTfsBtn)
+        tabRow.addView(tabToolsBtn)
+        expandedCard.addView(tabRow)
+
+        // --- Signal Pane ---
+        signalPane = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        warningBanner = TextView(context).apply {
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.2f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            background = roundedRect(crimsonBg, dp(8), crimsonColor, dp(1))
+            setPadding(dp(7), dp(5), dp(7), dp(5))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(4)
+            }
+        }
+        signalRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, dp(4))
+            setPadding(0, dp(2), 0, dp(3))
+            setOnClickListener {
+                showFullWhy = !showFullWhy
+                reasonText.maxLines = if (showFullWhy) 6 else 2
+            }
         }
-
         signalBadge = TextView(context).apply {
             text = "WAIT"
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             background = roundedRect(surfaceBtn, dp(6), borderColor, dp(1))
-            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setPadding(dp(7), dp(3), dp(7), dp(3))
         }
-
         checklistText = TextView(context).apply {
-            text = "0/6 checklist"
             setTextColor(textSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             typeface = Typeface.MONOSPACE
-            setPadding(dp(8), 0, 0, 0)
+            setPadding(dp(7), 0, 0, 0)
         }
-
         signalRow.addView(signalBadge)
         signalRow.addView(checklistText)
-        expandedCard.addView(signalRow)
-
-        biasAgeText = TextView(context).apply {
-            text = ""
-            setTextColor(textSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-            typeface = Typeface.MONOSPACE
-            visibility = View.GONE
-            setPadding(0, 0, 0, dp(4))
-        }
-        expandedCard.addView(biasAgeText)
-
-        warningBanner = TextView(context).apply {
-            text = "Cannot read chart - zoom in"
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#FCA5A5"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            background = roundedRect(crimsonBg, dp(8), crimsonColor, dp(1))
-            setPadding(dp(6), dp(5), dp(6), dp(5))
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(4) }
-        }
-        expandedCard.addView(warningBanner)
 
         levelsText = TextView(context).apply {
-            text = "E:—  SL:—\nTP1:—  TP2:—  TP3:—"
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.3f)
             typeface = Typeface.MONOSPACE
+            setPadding(dp(4), dp(3), dp(4), dp(3))
+            background = roundedRect(Color.parseColor("#162032"), dp(6), borderColor, dp(1))
+            visibility = View.GONE
+            setOnClickListener {
+                showFullWhy = !showFullWhy
+                reasonText.maxLines = if (showFullWhy) 6 else 2
+            }
+        }
+        reasonText = TextView(context).apply {
+            text = "Waiting for chart…"
+            setTextColor(textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.2f)
+            maxLines = 2
+            setPadding(0, dp(3), 0, dp(3))
+        }
+        closeTradeBtn = miniButton("Close active trade", crimsonBg, Color.parseColor("#FCA5A5"), crimsonColor).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { bottomMargin = dp(4) }
+            visibility = View.GONE
+            setOnClickListener { OverlayStateHolder.closeActiveTradeManually() }
+        }
+        signalPane.addView(warningBanner)
+        signalPane.addView(signalRow)
+        signalPane.addView(levelsText)
+        signalPane.addView(reasonText)
+        signalPane.addView(closeTradeBtn)
+        expandedCard.addView(signalPane)
+
+        // --- TFs Pane ---
+        tfsPane = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
             setPadding(0, dp(2), 0, dp(4))
         }
-        expandedCard.addView(levelsText)
+        expandedCard.addView(tfsPane)
 
-        reasonText = TextView(context).apply {
-            text = "Waiting for stable chart frame…"
-            setTextColor(textSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            maxLines = 2
-            setPadding(0, 0, 0, dp(4))
+        // --- Tools Pane ---
+        toolsPane = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
         }
-        expandedCard.addView(reasonText)
+        val stratRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
+        }
+        smcBtn = miniButton("SMC", tealColor, Color.parseColor("#042F2E"), tealColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
+            setOnClickListener { OverlayStateHolder.toggleSmc() }
+        }
+        ictBtn = miniButton("ICT", tealColor, Color.parseColor("#042F2E"), tealColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
+            setOnClickListener { OverlayStateHolder.toggleIct() }
+        }
+        srBtn = miniButton("S/R", tealColor, Color.parseColor("#042F2E"), tealColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+            setOnClickListener { OverlayStateHolder.toggleSr() }
+        }
+        stratRow.addView(smcBtn); stratRow.addView(ictBtn); stratRow.addView(srBtn)
+        toolsPane.addView(stratRow)
 
+        val modeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
+        }
+        modeBtn = miniButton("NORMAL", goldColor, Color.parseColor("#1A1405"), goldColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
+            setOnClickListener {
+                val cur = OverlayStateHolder.state.value.settings.signalMode
+                OverlayStateHolder.setSignalMode(if (cur == SignalMode.NORMAL) SignalMode.SCALP else SignalMode.NORMAL)
+            }
+        }
+        alertsBtn = miniButton("Alerts ON", tealColor, Color.parseColor("#042F2E"), tealColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+            setOnClickListener { OverlayStateHolder.toggleAlerts() }
+        }
+        modeRow.addView(modeBtn); modeRow.addView(alertsBtn)
+        toolsPane.addView(modeRow)
+
+        val drawRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(4) }
+        }
+        drawLineBtn = miniButton("Draw line", surfaceBtn, Color.parseColor("#93C5FD"), blueColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
+            setOnClickListener { onToggleDrawLine() }
+        }
+        deleteLineBtn = miniButton("Del line", surfaceBtn, textPrimary, borderColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+            setOnClickListener { onDeleteLastLine() }
+        }
+        drawRow.addView(drawLineBtn); drawRow.addView(deleteLineBtn)
+        toolsPane.addView(drawRow)
+        expandedCard.addView(toolsPane)
+
+        // Footer stats
         statsText = TextView(context).apply {
-            text = "0 candles · R² —"
+            text = "0 candles · 0 ms"
             setTextColor(Color.parseColor("#64748B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.8f)
             typeface = Typeface.MONOSPACE
-            setPadding(0, 0, 0, dp(6))
+            setPadding(0, dp(2), 0, dp(5))
         }
         expandedCard.addView(statsText)
 
-        // Compact controls row: Show/Hide | Pause/Resume | Stop
-        val btnRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-
+        // Controls row
+        val ctrlRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         showHideBtn = miniButton("Hide", surfaceBtn, textPrimary, borderColor).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
             setOnClickListener { onToggleVisibility() }
         }
-
         pauseResumeBtn = miniButton("Pause", goldColor, Color.parseColor("#1A1405"), goldColor).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
             setOnClickListener { onTogglePause() }
         }
-
         val stopBtn = miniButton("Stop", crimsonBg, Color.parseColor("#FCA5A5"), crimsonColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
             setOnClickListener { onStop() }
         }
-
-        btnRow.addView(showHideBtn)
-        btnRow.addView(pauseResumeBtn)
-        btnRow.addView(stopBtn)
-        expandedCard.addView(btnRow)
+        ctrlRow.addView(showHideBtn); ctrlRow.addView(pauseResumeBtn); ctrlRow.addView(stopBtn)
+        expandedCard.addView(ctrlRow)
 
         rootView.addView(collapsedPill)
         rootView.addView(expandedCard)
@@ -266,88 +355,132 @@ class ControlBubbleOverlay(
 
     fun updateState(telemetry: OverlayTelemetry) {
         val analysis = telemetry.analysis
+        val active = telemetry.activeTrade
         val signal = analysis.signal
+        val settings = telemetry.settings
 
         val dotColor = when {
             telemetry.isBlackFrame -> crimsonColor
+            telemetry.drawLineMode != DrawLineMode.OFF -> blueColor
             telemetry.status == MonitorStatus.PAUSED -> amberColor
+            telemetry.isReReadingChart -> blueColor
             analysis.status == AnalysisStatus.CANNOT_READ -> amberColor
-            signal.direction == SignalDirection.BUY -> tealColor
-            signal.direction == SignalDirection.SELL -> crimsonColor
+            active?.direction == SignalDirection.BUY || signal?.direction == SignalDirection.BUY -> tealColor
+            active?.direction == SignalDirection.SELL || signal?.direction == SignalDirection.SELL -> crimsonColor
             else -> goldColor
         }
         (collapsedDot.background as? GradientDrawable)?.setColor(dotColor)
         (cardDot.background as? GradientDrawable)?.setColor(dotColor)
 
-        val pillLabel = when {
-            telemetry.isBlackFrame -> "BLACK FRAME"
+        val msTag = if (analysis.processingTimeMs > 0) " ${analysis.processingTimeMs}ms" else ""
+        collapsedText.text = when {
+            telemetry.isBlackFrame -> "BLACK"
+            telemetry.drawLineMode == DrawLineMode.WAITING_FIRST_POINT -> "TAP P1"
+            telemetry.drawLineMode == DrawLineMode.WAITING_SECOND_POINT -> "TAP P2"
             telemetry.status == MonitorStatus.PAUSED -> "PAUSED"
-            telemetry.isChartMoving -> "READING…"
-            analysis.status == AnalysisStatus.CANNOT_READ -> "ZOOM IN"
-            signal.direction == SignalDirection.BUY -> "BUY ${signal.checklistScore}/${signal.checklistMax}"
-            signal.direction == SignalDirection.SELL -> "SELL ${signal.checklistScore}/${signal.checklistMax}"
-            else -> "WAIT ${signal.checklistScore}/${signal.checklistMax}"
+            telemetry.isReReadingChart -> "SYNC"
+            analysis.status == AnalysisStatus.CANNOT_READ -> "NO READ"
+            active != null -> "${active.direction.name} LIVE"
+            signal == null -> "SMC$msTag"
+            else -> "${signal.direction.name}$msTag"
         }
-        collapsedText.text = pillLabel
 
         val titleParts = listOfNotNull(analysis.symbol, analysis.timeframe)
-        cardTitle.text = if (titleParts.isNotEmpty()) titleParts.joinToString(" · ") else "SMC"
+        cardTitle.text = if (titleParts.isNotEmpty()) "${titleParts.joinToString(" · ")} · ${settings.signalMode.label}" else "SMC · ${settings.signalMode.label}"
 
-        signalBadge.text = signal.direction.name
-        when (signal.direction) {
-            SignalDirection.BUY -> {
-                signalBadge.background = roundedRect(Color.parseColor("#0F3B36"), dp(6), tealColor, dp(1))
-                signalBadge.setTextColor(Color.parseColor("#5EEAD4"))
-            }
-            SignalDirection.SELL -> {
-                signalBadge.background = roundedRect(crimsonBg, dp(6), crimsonColor, dp(1))
-                signalBadge.setTextColor(Color.parseColor("#FCA5A5"))
-            }
-            SignalDirection.WAIT -> {
-                signalBadge.background = roundedRect(surfaceBtn, dp(6), borderColor, dp(1))
-                signalBadge.setTextColor(goldColor)
-            }
-        }
-        checklistText.text = "${signal.checklistScore}/${signal.checklistMax} checklist"
-
-        val savedBias = telemetry.savedBiases.firstOrNull {
-            analysis.timeframe == null || !it.timeframe.equals(analysis.timeframe, ignoreCase = true)
-        } ?: telemetry.savedBiases.firstOrNull()
-
-        if (savedBias != null) {
-            val biasLabel = when (savedBias.bias) {
-                MarketBias.BULLISH -> "BULL"
-                MarketBias.BEARISH -> "BEAR"
-                MarketBias.NEUTRAL -> "NEUTRAL"
-            }
-            biasAgeText.text = "${savedBias.timeframe}: $biasLabel · ${TimeframeBiasStore.formatAge(savedBias.updatedAtMs)}"
-            biasAgeText.visibility = View.VISIBLE
-        } else {
-            biasAgeText.visibility = View.GONE
-        }
-
-        val showWarn = telemetry.isBlackFrame || analysis.status == AnalysisStatus.CANNOT_READ
-        warningBanner.visibility = if (showWarn) View.VISIBLE else View.GONE
-        warningBanner.text = when {
+        val warnText = when {
             telemetry.isBlackFrame -> "BLACK FRAME WARNING"
-            else -> analysis.message ?: "Cannot read chart - zoom in"
+            telemetry.isReReadingChart -> "Stabilizing (300ms)…"
+            analysis.status == AnalysisStatus.CANNOT_READ -> analysis.message ?: "Cannot read chart - zoom in"
+            else -> null
         }
+        warningBanner.visibility = if (warnText != null) View.VISIBLE else View.GONE
+        warningBanner.text = warnText ?: ""
 
-        if (signal.direction != SignalDirection.WAIT && signal.entryPrice != null) {
-            levelsText.text = buildString {
-                append("E:${fmt(signal.entryPrice)}  SL:${fmt(signal.stopLoss)}")
-                append("\nTP1:${fmt(signal.tp1)}  TP2:${fmt(signal.tp2)}  TP3:${fmt(signal.tp3)}")
-            }
+        if (active != null) {
+            signalRow.visibility = View.VISIBLE
+            signalBadge.text = "${active.direction.name} LIVE"
+            val isBuy = active.direction == SignalDirection.BUY
+            signalBadge.background = roundedRect(if (isBuy) Color.parseColor("#0F3B36") else crimsonBg, dp(6), if (isBuy) tealColor else crimsonColor, dp(1))
+            signalBadge.setTextColor(Color.parseColor(if (isBuy) "#5EEAD4" else "#FCA5A5"))
+            checklistText.text = "Tap for why · ${active.mode.label}"
+            val rrStr = active.riskRewardTp1?.let { String.format(Locale.US, " 1:%.1f", it) } ?: ""
+            levelsText.text = "E:${fmt(active.entryPrice)} SL:${fmt(active.stopLoss)} R:R$rrStr\nTP1:${fmt(active.tp1)}${if (active.tp1Hit) "✓" else ""} TP2:${fmt(active.tp2)}${if (active.tp2Hit) "✓" else ""} TP3:${fmt(active.tp3)}"
             levelsText.visibility = View.VISIBLE
+            reasonText.text = active.reason
+            closeTradeBtn.visibility = View.VISIBLE
+        } else if (signal != null) {
+            signalRow.visibility = View.VISIBLE
+            signalBadge.text = signal.direction.name
+            when (signal.direction) {
+                SignalDirection.BUY -> {
+                    signalBadge.background = roundedRect(Color.parseColor("#0F3B36"), dp(6), tealColor, dp(1))
+                    signalBadge.setTextColor(Color.parseColor("#5EEAD4"))
+                }
+                SignalDirection.SELL -> {
+                    signalBadge.background = roundedRect(crimsonBg, dp(6), crimsonColor, dp(1))
+                    signalBadge.setTextColor(Color.parseColor("#FCA5A5"))
+                }
+                SignalDirection.WAIT -> {
+                    signalBadge.background = roundedRect(surfaceBtn, dp(6), borderColor, dp(1))
+                    signalBadge.setTextColor(goldColor)
+                }
+            }
+            checklistText.text = "${signal.checklistScore}/${signal.checklistMax} · W:${telemetry.journalSummary.wins} L:${telemetry.journalSummary.losses}"
+            levelsText.visibility = View.GONE
+            reasonText.text = telemetry.statusNote ?: signal.reason
+            closeTradeBtn.visibility = View.GONE
         } else {
-            levelsText.text = "E:—  SL:—  TP:—"
-            levelsText.visibility = if (analysis.status == AnalysisStatus.ANALYZED) View.VISIBLE else View.GONE
+            signalRow.visibility = View.GONE
+            levelsText.visibility = View.GONE
+            closeTradeBtn.visibility = View.GONE
+            reasonText.text = telemetry.statusNote ?: analysis.message ?: "Waiting for chart…"
         }
 
-        reasonText.text = signal.reason
+        // TFs pane
+        tfsPane.removeAllViews()
+        for (row in telemetry.dashboardRows) {
+            tfsPane.addView(TextView(context).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                typeface = Typeface.MONOSPACE
+                setPadding(dp(2), dp(2), dp(2), dp(2))
+                if (!row.isRead) {
+                    text = "${row.timeframe.padEnd(3)} · Not read"
+                    setTextColor(Color.parseColor("#64748B"))
+                } else {
+                    text = "${row.timeframe.padEnd(3)} · ${row.bias?.label ?: "Range"} · ${row.lastStructure ?: "—"} · ${row.ageText}"
+                    setTextColor(
+                        when (row.bias) {
+                            MarketBias.BULLISH -> Color.parseColor("#5EEAD4")
+                            MarketBias.BEARISH -> Color.parseColor("#FCA5A5")
+                            else -> goldColor
+                        }
+                    )
+                }
+            })
+        }
 
-        val r2Str = analysis.priceAxisFit?.let { String.format(Locale.US, "%.3f", it.rSquared) } ?: "—"
-        statsText.text = "${analysis.candleCount} candles · R² $r2Str · FVG:${analysis.activeFvgs.size} OB:${analysis.activeOrderBlocks.size}"
+        // Tools pane toggle states
+        styleToggle(smcBtn, "SMC", settings.smcEnabled)
+        styleToggle(ictBtn, "ICT", settings.ictEnabled)
+        styleToggle(srBtn, "S/R", settings.srEnabled)
+        styleToggle(alertsBtn, if (settings.alertsEnabled) "Alerts ON" else "Alerts OFF", settings.alertsEnabled)
+        modeBtn.text = settings.signalMode.label
+
+        val kz = analysis.killZone?.let { " · ${it.name}" } ?: ""
+        statsText.text = "${analysis.candleCount} bars · ${analysis.processingTimeMs}ms · SR:${analysis.supportZones.size}/${analysis.resistanceZones.size}$kz"
+
+        if (telemetry.drawLineMode != DrawLineMode.OFF) {
+            drawLineBtn.text = "Cancel"
+            drawLineBtn.background = roundedRect(blueColor, dp(8), blueColor, dp(1))
+            drawLineBtn.setTextColor(Color.WHITE)
+        } else {
+            drawLineBtn.text = "Draw line"
+            drawLineBtn.background = roundedRect(surfaceBtn, dp(8), blueColor, dp(1))
+            drawLineBtn.setTextColor(Color.parseColor("#93C5FD"))
+        }
+        deleteLineBtn.isEnabled = telemetry.userTrendLines.isNotEmpty()
+        deleteLineBtn.alpha = if (telemetry.userTrendLines.isNotEmpty()) 1f else 0.45f
 
         showHideBtn.text = if (telemetry.isOverlayVisible) "Hide" else "Show"
         if (telemetry.status == MonitorStatus.PAUSED) {
@@ -359,10 +492,41 @@ class ControlBubbleOverlay(
             pauseResumeBtn.background = roundedRect(goldColor, dp(8), goldColor, dp(1))
             pauseResumeBtn.setTextColor(Color.parseColor("#1A1405"))
         }
+
+        refreshTabUi()
+    }
+
+    private fun styleToggle(btn: Button, label: String, on: Boolean) {
+        btn.text = label
+        if (on) {
+            btn.background = roundedRect(tealColor, dp(8), tealColor, dp(1))
+            btn.setTextColor(Color.parseColor("#042F2E"))
+        } else {
+            btn.background = roundedRect(surfaceBtn, dp(8), borderColor, dp(1))
+            btn.setTextColor(textSecondary)
+        }
+    }
+
+    private fun refreshTabUi() {
+        signalPane.visibility = if (activeTab == Tab.SIGNAL) View.VISIBLE else View.GONE
+        tfsPane.visibility = if (activeTab == Tab.TFS) View.VISIBLE else View.GONE
+        toolsPane.visibility = if (activeTab == Tab.TOOLS) View.VISIBLE else View.GONE
+
+        fun setTabStyle(btn: Button, active: Boolean) {
+            if (active) {
+                btn.background = roundedRect(goldColor, dp(8), goldColor, dp(1))
+                btn.setTextColor(Color.parseColor("#1A1405"))
+            } else {
+                btn.background = roundedRect(surfaceBtn, dp(8), borderColor, dp(1))
+                btn.setTextColor(textPrimary)
+            }
+        }
+        setTabStyle(tabSignalBtn, activeTab == Tab.SIGNAL)
+        setTabStyle(tabTfsBtn, activeTab == Tab.TFS)
+        setTabStyle(tabToolsBtn, activeTab == Tab.TOOLS)
     }
 
     private fun setExpanded(expanded: Boolean) {
-        isExpanded = expanded
         collapsedPill.visibility = if (expanded) View.GONE else View.VISIBLE
         expandedCard.visibility = if (expanded) View.VISIBLE else View.GONE
         clampAndUpdateLayout()
@@ -372,7 +536,7 @@ class ControlBubbleOverlay(
         text = label
         isAllCaps = false
         setTextColor(fg)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         background = roundedRect(bg, dp(8), stroke, dp(1))
         setPadding(dp(2), 0, dp(2), 0)
@@ -420,26 +584,19 @@ class ControlBubbleOverlay(
                     moved = false
                     true
                 }
-
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - initialTouchX).roundToInt()
                     val dy = (event.rawY - initialTouchY).roundToInt()
-                    if (kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop) {
-                        moved = true
-                    }
+                    if (kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop) moved = true
                     layoutParams.x = initialX + dx
                     layoutParams.y = initialY + dy
                     clampAndUpdateLayout()
                     true
                 }
-
                 MotionEvent.ACTION_UP -> {
-                    if (!moved && onClick != null) {
-                        onClick()
-                    }
+                    if (!moved && onClick != null) onClick()
                     true
                 }
-
                 else -> false
             }
         }
@@ -447,20 +604,13 @@ class ControlBubbleOverlay(
 
     private fun clampAndUpdateLayout() {
         val dm = context.resources.displayMetrics
-        // Never allow bubble to cover top SELL/BUY band or far-right price axis
         val minY = (dm.heightPixels * 0.165f).roundToInt()
         val maxY = (dm.heightPixels * 0.84f - rootView.height.coerceAtLeast(dp(48))).roundToInt().coerceAtLeast(minY)
-        val maxX = (dm.widthPixels * 0.82f - rootView.width.coerceAtLeast(dp(96))).roundToInt().coerceAtLeast(0)
-
+        val maxX = (dm.widthPixels * 0.82f - rootView.width.coerceAtLeast(dp(72))).roundToInt().coerceAtLeast(0)
         layoutParams.x = layoutParams.x.coerceIn(0, maxX)
         layoutParams.y = layoutParams.y.coerceIn(minY, maxY)
-
         try {
-            if (rootView.isAttachedToWindow) {
-                windowManager.updateViewLayout(rootView, layoutParams)
-            }
-        } catch (_: IllegalArgumentException) {
-            // Detached
-        }
+            if (rootView.isAttachedToWindow) windowManager.updateViewLayout(rootView, layoutParams)
+        } catch (_: IllegalArgumentException) { }
     }
 }

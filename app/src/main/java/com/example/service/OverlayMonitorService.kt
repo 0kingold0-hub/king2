@@ -22,6 +22,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
@@ -33,12 +34,18 @@ import androidx.core.content.IntentCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.analysis.AnalysisStatus
+import com.example.analysis.Candle
 import com.example.analysis.ChartAnalysisResult
+import com.example.analysis.DrawLineMode
+import com.example.analysis.SignalDirection
 import com.example.analysis.SmcAnalyzer
-import com.example.analysis.TradeSignal
+import com.example.analysis.StrategySettings
+import com.example.analysis.TradeEventType
 import com.example.overlay.ControlBubbleOverlay
 import com.example.overlay.DrawingOverlayView
 import com.example.reading.CandlePixelReader
+import com.example.reading.ChartChangeDetector
+import com.example.reading.ChartChangeType
 import com.example.reading.ChartRegionDetector
 import com.example.reading.PriceAxisOcrReader
 import com.example.reading.PriceLinearFitter
@@ -55,12 +62,12 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground service (foregroundServiceType="mediaProjection") managing:
- * 1. Strict MediaProjection lifecycle (startForeground -> getMediaProjection -> registerCallback -> single VirtualDisplay).
- * 2. onCapturedContentResize handling without recreating VirtualDisplay.
- * 3. Change/stability gating: clears drawings immediately when chart zooms/scrolls/switches,
- *    waits until chart stabilizes, hides our overlay briefly (~90ms) so we never read our own drawings,
- *    grabs a clean frame, and runs on-device pixel candle reading + ML Kit OCR + deterministic SMC analysis.
+ * High-speed MediaProjection overlay service:
+ * - Polls at 100ms off the main thread (no 1-second timer lag).
+ * - Price ticks, countdown, and forming candle return NONE and NEVER clear drawings.
+ * - On pan/zoom/symbol/timeframe switch: clears old drawings AT ONCE, waits 300ms of stability,
+ *   then re-reads with parallel region-only OCR targeting <1s total turnaround.
+ * - Evaluates one frozen ActiveTrade (Entry/SL/TP1-3 never move) and fires sound/vibration alerts.
  */
 class OverlayMonitorService : Service() {
 
@@ -69,7 +76,7 @@ class OverlayMonitorService : Service() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var mediaProjectionManager: MediaProjectionManager
-    private val frameAnalyzer = FrameAnalyzer()
+    private val changeDetector = ChartChangeDetector()
     private val ocrReader = PriceAxisOcrReader()
     private val captureLock = Any()
 
@@ -89,12 +96,16 @@ class OverlayMonitorService : Service() {
     private var controlBubbleOverlay: ControlBubbleOverlay? = null
     private var stateObserverStarted = false
     private var isShuttingDown = false
+    private var currentOverlayTouchable = false
 
     private val isAnalysisInFlight = AtomicBoolean(false)
-    private var stableStreak = 0
-    private var needsAnalysis = true
-    private var lastAnalysisTimeMs = 0L
-    private var lastSymbolTfKey: String? = null
+    private var hasCompletedInitialAnalysis = false
+    private var pendingRereadDeadlineMs = 0L
+    private var pendingNeedsHeaderOcr = true
+    private var lastAgeRefreshMs = 0L
+    private var lastObservedSettings = StrategySettings()
+    private var cachedSymbol: String? = null
+    private var cachedTimeframe: String? = null
 
     private val mediaProjectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -109,8 +120,16 @@ class OverlayMonitorService : Service() {
     private val framePollRunnable = object : Runnable {
         override fun run() {
             val currentState = OverlayStateHolder.state.value
-            if (!isShuttingDown && currentState.status == MonitorStatus.RUNNING) {
-                pollMotionAndScheduleAnalysis()
+            if (!isShuttingDown && currentState.status == MonitorStatus.RUNNING &&
+                currentState.drawLineMode == DrawLineMode.OFF
+            ) {
+                if (currentState.settings != lastObservedSettings) {
+                    lastObservedSettings = currentState.settings
+                    // Re-analyze immediately when user toggles SMC/ICT/S&R or SCALP/NORMAL!
+                    pendingNeedsHeaderOcr = false
+                    pendingRereadDeadlineMs = SystemClock.elapsedRealtime()
+                }
+                checkChartChangeAndAnalyzeIfNeeded()
             }
             if (!isShuttingDown) {
                 captureHandler?.postDelayed(this, POLL_INTERVAL_MS)
@@ -120,6 +139,8 @@ class OverlayMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        OverlayStateHolder.initPersistence(this)
+        lastObservedSettings = OverlayStateHolder.state.value.settings
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         mediaProjectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         createNotificationChannel()
@@ -143,13 +164,8 @@ class OverlayMonitorService : Service() {
 
     private fun handleStartIntent(intent: Intent) {
         val resultCode = intent.getIntExtra(AppConstants.EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
-        val resultData = IntentCompat.getParcelableExtra(
-            intent,
-            AppConstants.EXTRA_RESULT_DATA,
-            Intent::class.java
-        )
+        val resultData = IntentCompat.getParcelableExtra(intent, AppConstants.EXTRA_RESULT_DATA, Intent::class.java)
 
-        // MUST call startForeground with mediaProjection type BEFORE getMediaProjection (Android 14+ requirement)
         startForegroundCompat(isPaused = false)
 
         if (!Settings.canDrawOverlays(this)) {
@@ -157,21 +173,21 @@ class OverlayMonitorService : Service() {
             shutdownService(keepError = true)
             return
         }
-
         if (resultCode != Activity.RESULT_OK || resultData == null) {
             OverlayStateHolder.setError(getString(R.string.error_capture_cancelled))
             shutdownService(keepError = true)
             return
         }
-
         if (mediaProjection != null && virtualDisplayCreated) return
 
         isShuttingDown = false
-        stableStreak = 0
-        needsAnalysis = true
-        lastAnalysisTimeMs = 0L
-        lastSymbolTfKey = null
-        frameAnalyzer.reset()
+        hasCompletedInitialAnalysis = false
+        pendingRereadDeadlineMs = 0L
+        pendingNeedsHeaderOcr = true
+        lastAgeRefreshMs = 0L
+        cachedSymbol = null
+        cachedTimeframe = null
+        changeDetector.reset()
 
         OverlayStateHolder.update {
             it.copy(
@@ -180,10 +196,11 @@ class OverlayMonitorService : Service() {
                 frameCount = 0L,
                 changeCount = 0L,
                 resizeCount = 0,
-                avgLuma = 0.0,
                 isBlackFrame = false,
                 consecutiveBlackFrames = 0,
-                isChartMoving = false,
+                isReReadingChart = false,
+                drawLineMode = DrawLineMode.OFF,
+                pendingLinePoint = null,
                 analysis = ChartAnalysisResult(),
                 errorMessage = null
             )
@@ -212,7 +229,6 @@ class OverlayMonitorService : Service() {
         val reader = ImageReader.newInstance(initialWidth, initialHeight, PixelFormat.RGBA_8888, 2)
         synchronized(captureLock) { imageReader = reader }
 
-        // Create VirtualDisplay ONLY ONCE per MediaProjection session
         virtualDisplay = try {
             projection.createVirtualDisplay(
                 "MetaSmcCapture",
@@ -248,17 +264,18 @@ class OverlayMonitorService : Service() {
         }
 
         captureHandler?.removeCallbacks(framePollRunnable)
-        captureHandler?.postDelayed(framePollRunnable, POLL_INTERVAL_MS)
+        captureHandler?.postDelayed(framePollRunnable, INITIAL_DELAY_MS)
     }
 
     private fun handleCapturedContentResize(width: Int, height: Int) {
         if (isShuttingDown || width <= 0 || height <= 0) return
         if (width == captureWidth && height == captureHeight) return
 
-        // Immediately clear drawings on resize/orientation change
-        OverlayStateHolder.clearDrawings("Screen resized — stabilizing…")
-        needsAnalysis = true
-        stableStreak = 0
+        changeDetector.reset()
+        hasCompletedInitialAnalysis = false
+        pendingNeedsHeaderOcr = true
+        pendingRereadDeadlineMs = SystemClock.elapsedRealtime() + STABILITY_DEBOUNCE_MS
+        OverlayStateHolder.clearDrawingsForPendingReread("Screen resized — stabilizing…")
 
         captureHandler?.post {
             if (isShuttingDown) return@post
@@ -281,103 +298,122 @@ class OverlayMonitorService : Service() {
                 newReader.close()
                 return@post
             }
-
-            try {
-                oldReader?.close()
-            } catch (_: IllegalStateException) {
-                // Already closed
-            }
+            try { oldReader?.close() } catch (_: IllegalStateException) { }
 
             OverlayStateHolder.update {
-                it.copy(
-                    frameWidth = width,
-                    frameHeight = height,
-                    resizeCount = it.resizeCount + 1
-                )
+                it.copy(frameWidth = width, frameHeight = height, resizeCount = it.resizeCount + 1)
             }
         }
     }
 
-    private fun pollMotionAndScheduleAnalysis() {
+    private fun checkChartChangeAndAnalyzeIfNeeded() {
         if (isAnalysisInFlight.get()) return
 
-        val motion = synchronized(captureLock) {
-            val reader = imageReader ?: return
-            val image = try {
-                reader.acquireLatestImage()
-            } catch (_: IllegalStateException) {
-                null
-            } ?: return
+        val checkBmp = captureCurrentBitmap() ?: return
+        val w = checkBmp.width
+        val h = checkBmp.height
+        val isBlack: Boolean
+        val changeType: ChartChangeType
 
-            try {
-                frameAnalyzer.analyze(image)
-            } finally {
-                image.close()
+        try {
+            val pixels = IntArray(w * h)
+            checkBmp.getPixels(pixels, 0, w, 0, 0, w, h)
+            isBlack = isBlackBitmap(pixels, w, h)
+            if (isBlack) {
+                changeType = ChartChangeType.NONE
+            } else {
+                val region = ChartRegionDetector.detect(pixels, w, h)
+                changeType = if (region != null) {
+                    changeDetector.detectChange(
+                        pixels = pixels,
+                        width = w,
+                        height = h,
+                        region = region,
+                        closedCandleCountHint = OverlayStateHolder.state.value.analysis.candleCount.takeIf { it > 0 }
+                    )
+                } else {
+                    ChartChangeType.PAN_ZOOM_OR_SWITCH
+                }
             }
+        } finally {
+            checkBmp.recycle()
         }
 
-        val now = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
         OverlayStateHolder.update { current ->
-            val nextBlack = if (motion.isBlackFrame) current.consecutiveBlackFrames + 1 else 0
+            val nextBlack = if (isBlack) current.consecutiveBlackFrames + 1 else 0
             current.copy(
-                frameWidth = motion.width,
-                frameHeight = motion.height,
+                frameWidth = w,
+                frameHeight = h,
                 frameCount = current.frameCount + 1L,
-                changeCount = if (motion.hasChanged) current.changeCount + 1L else current.changeCount,
-                avgLuma = motion.avgLuma,
-                isBlackFrame = motion.isBlackFrame,
+                changeCount = if (changeType != ChartChangeType.NONE) current.changeCount + 1L else current.changeCount,
+                isBlackFrame = isBlack,
                 consecutiveBlackFrames = nextBlack
             )
         }
 
-        if (motion.isBlackFrame) {
-            stableStreak = 0
-            return
+        if (isBlack) return
+
+        // Refresh dashboard age text once per second without disturbing drawings
+        if (nowWall - lastAgeRefreshMs >= 1000L) {
+            lastAgeRefreshMs = nowWall
+            OverlayStateHolder.refreshDashboardAges(nowWall)
         }
 
-        // Price ticks must not erase drawings. Re-read on a fixed interval instead.
-        if (now - lastAnalysisTimeMs >= PERIODIC_REANALYZE_MS &&
-            isAnalysisInFlight.compareAndSet(false, true)
-        ) {
-            captureCleanFrameAndAnalyze()
+        when {
+            !hasCompletedInitialAnalysis -> {
+                pendingNeedsHeaderOcr = true
+                if (isAnalysisInFlight.compareAndSet(false, true)) {
+                    captureCleanFrameAndAnalyze(readHeader = true)
+                }
+            }
+            changeType == ChartChangeType.PAN_ZOOM_OR_SWITCH -> {
+                // Remove old drawings AT ONCE and schedule re-read after 300ms stability!
+                pendingNeedsHeaderOcr = true
+                pendingRereadDeadlineMs = nowElapsed + STABILITY_DEBOUNCE_MS
+                if (!OverlayStateHolder.state.value.isReReadingChart) {
+                    OverlayStateHolder.clearDrawingsForPendingReread("Chart changed — stabilizing (300ms)…")
+                }
+            }
+            changeType == ChartChangeType.NEW_CANDLE_CLOSED -> {
+                // Keep existing drawings visible while quickly re-reading closed candles!
+                if (pendingRereadDeadlineMs == 0L) {
+                    pendingNeedsHeaderOcr = false
+                    pendingRereadDeadlineMs = nowElapsed + STABILITY_DEBOUNCE_MS
+                }
+            }
+            pendingRereadDeadlineMs > 0L && nowElapsed >= pendingRereadDeadlineMs -> {
+                val readHeader = pendingNeedsHeaderOcr || cachedSymbol == null || cachedTimeframe == null
+                pendingRereadDeadlineMs = 0L
+                if (isAnalysisInFlight.compareAndSet(false, true)) {
+                    captureCleanFrameAndAnalyze(readHeader = readHeader)
+                }
+            }
         }
     }
 
-    /**
-     * Briefly hides our overlay windows so the compositor renders a pure MT5 frame with zero
-     * self-drawings, grabs that clean frame, immediately restores overlays, then analyzes off-main.
-     */
-    private fun captureCleanFrameAndAnalyze() {
+    private fun captureCleanFrameAndAnalyze(readHeader: Boolean) {
+        val startMs = SystemClock.elapsedRealtime()
         mainHandler.post {
             if (isShuttingDown) {
                 isAnalysisInFlight.set(false)
                 return@post
             }
 
-            // Temporarily hide both our drawing overlay & control bubble so they never enter OCR/pixels
-            val prevDrawingVis = drawingOverlayView?.visibility ?: View.GONE
             val prevBubbleVis = controlBubbleOverlay?.rootView?.visibility ?: View.VISIBLE
             drawingOverlayView?.visibility = View.INVISIBLE
             controlBubbleOverlay?.rootView?.visibility = View.INVISIBLE
 
-            // Wait briefly for SurfaceFlinger to push a clean frame without our overlays
             mainHandler.postDelayed({
                 val bitmap = captureCurrentBitmap()
 
-                // Restore overlay visibility immediately after grabbing the frame
                 if (!isShuttingDown) {
-                    drawingOverlayView?.visibility = if (OverlayStateHolder.state.value.isOverlayVisible) {
-                        View.VISIBLE
-                    } else {
-                        View.GONE
-                    }
+                    drawingOverlayView?.visibility = if (OverlayStateHolder.state.value.isOverlayVisible) View.VISIBLE else View.GONE
                     controlBubbleOverlay?.rootView?.visibility = prevBubbleVis
-                } else {
-                    drawingOverlayView?.visibility = prevDrawingVis
                 }
 
                 if (bitmap == null || isShuttingDown) {
-                    lastAnalysisTimeMs = System.currentTimeMillis()
                     bitmap?.recycle()
                     isAnalysisInFlight.set(false)
                     return@postDelayed
@@ -385,27 +421,19 @@ class OverlayMonitorService : Service() {
 
                 serviceScope.launch {
                     try {
-                        val result = runOnDeviceAnalysis(bitmap)
-                        lastAnalysisTimeMs = result.analyzedAtMs
-
-                        val newKey = if (!result.symbol.isNullOrBlank() && !result.timeframe.isNullOrBlank()) {
-                            "${result.symbol}_${result.timeframe}"
-                        } else {
-                            null
-                        }
-                        if (newKey != null && lastSymbolTfKey != null && newKey != lastSymbolTfKey) {
-                            // Timeframe or symbol switched: clear stale drawings first before publishing new
-                            OverlayStateHolder.clearDrawings("Switched to ${result.symbol} ${result.timeframe}")
-                        }
-                        if (newKey != null) lastSymbolTfKey = newKey
-
+                        val result = runOnDeviceAnalysis(bitmap, readHeader, startMs)
+                        hasCompletedInitialAnalysis = true
+                        result.symbol?.let { cachedSymbol = it }
+                        result.timeframe?.let { cachedTimeframe = it }
                         OverlayStateHolder.publishAnalysis(result)
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        val elapsed = SystemClock.elapsedRealtime() - startMs
                         OverlayStateHolder.publishAnalysis(
                             ChartAnalysisResult(
                                 status = AnalysisStatus.CANNOT_READ,
-                                message = SmcAnalyzer.CANNOT_READ_MESSAGE,
-                                signal = TradeSignal(reason = SmcAnalyzer.CANNOT_READ_MESSAGE),
+                                message = "Analysis error: ${e.javaClass.simpleName}",
+                                processingTimeMs = elapsed,
+                                signal = null,
                                 analyzedAtMs = System.currentTimeMillis()
                             )
                         )
@@ -416,6 +444,143 @@ class OverlayMonitorService : Service() {
                 }
             }, OVERLAY_HIDE_SETTLE_MS)
         }
+    }
+
+    private suspend fun runOnDeviceAnalysis(
+        bitmap: Bitmap,
+        readHeader: Boolean,
+        startElapsedMs: Long
+    ): ChartAnalysisResult {
+        val now = System.currentTimeMillis()
+        val width = bitmap.width
+        val height = bitmap.height
+        val settings = OverlayStateHolder.state.value.settings
+
+        val (region, candleOutcome) = withContext(Dispatchers.Default) {
+            val pixels = IntArray(width * height)
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            val detectedRegion = ChartRegionDetector.detect(pixels, width, height)
+                ?: return@withContext (null to null)
+            val outcome = CandlePixelReader.readClosedCandlesWithDiagnostics(
+                pixels = pixels,
+                width = width,
+                height = height,
+                region = detectedRegion,
+                excludeFormingCandle = true
+            )
+            detectedRegion to outcome
+        }
+
+        if (region == null) {
+            return ChartAnalysisResult(
+                status = AnalysisStatus.CANNOT_READ,
+                message = "No MT5 chart region detected on screen",
+                processingTimeMs = SystemClock.elapsedRealtime() - startElapsedMs,
+                signal = null,
+                analyzedAtMs = now
+            )
+        }
+
+        val ocr = ocrReader.readNeededRegions(
+            fullBitmap = bitmap,
+            region = region,
+            readHeader = readHeader,
+            readTimeAxis = settings.ictEnabled,
+            cachedSymbol = cachedSymbol,
+            cachedTimeframe = cachedTimeframe
+        )
+
+        return withContext(Dispatchers.Default) {
+            val fit = PriceLinearFitter.fit(ocr.priceSamples)
+            val (htfBias, htfLabel) = OverlayStateHolder.getHigherTimeframeBias(ocr.symbol, ocr.timeframe)
+
+            // Evaluate active trade against the newest closed candle (never move Entry/SL/TP1-3!)
+            val rawCandles = candleOutcome?.candles ?: emptyList()
+            if (fit != null && fit.isReliable && rawCandles.isNotEmpty()) {
+                val lastRaw = rawCandles.last()
+                val lastCandle = Candle(
+                    index = lastRaw.index,
+                    xCenter = lastRaw.xCenter,
+                    xLeft = lastRaw.xLeft,
+                    xRight = lastRaw.xRight,
+                    openY = lastRaw.openY,
+                    closeY = lastRaw.closeY,
+                    highY = lastRaw.highY,
+                    lowY = lastRaw.lowY,
+                    openPrice = fit.priceAtY(lastRaw.openY),
+                    closePrice = fit.priceAtY(lastRaw.closeY),
+                    highPrice = fit.priceAtY(lastRaw.highY),
+                    lowPrice = fit.priceAtY(lastRaw.lowY),
+                    isBullish = lastRaw.isBullish
+                )
+                val eval = OverlayStateHolder.journalStore.evaluateCandle(lastCandle, now)
+                if (settings.alertsEnabled && eval.event != TradeEventType.NONE) {
+                    val kind = when (eval.event) {
+                        TradeEventType.SL_LOSS -> AlertKind.SL_HIT
+                        TradeEventType.TP1_HIT, TradeEventType.TP2_HIT, TradeEventType.TP3_WIN -> AlertKind.TP_HIT
+                        TradeEventType.NONE -> null
+                    }
+                    kind?.let { AlertNotifier.trigger(applicationContext, it) }
+                }
+            }
+
+            val elapsed = SystemClock.elapsedRealtime() - startElapsedMs
+            val result = SmcAnalyzer.analyzeFromPixels(
+                rawCandles = rawCandles,
+                priceFit = fit,
+                chartRegion = region,
+                symbol = ocr.symbol,
+                timeframe = ocr.timeframe,
+                settings = settings,
+                higherTimeframeBias = htfBias,
+                higherTimeframeLabel = htfLabel,
+                readableTimeText = ocr.timeAxisText,
+                processingTimeMs = elapsed,
+                candleDiagnostic = candleOutcome?.diagnosticReason,
+                ocrSampleCount = ocr.priceSamples.size,
+                nowMs = now
+            )
+
+            // Open a new single ActiveTrade only if none is active and setup is valid BUY/SELL
+            val sig = result.signal
+            if (result.status == AnalysisStatus.ANALYZED &&
+                sig != null &&
+                (sig.direction == SignalDirection.BUY || sig.direction == SignalDirection.SELL) &&
+                OverlayStateHolder.journalStore.getActiveTrade() == null
+            ) {
+                val opened = OverlayStateHolder.journalStore.openTradeIfNone(
+                    symbol = result.symbol ?: "UNKNOWN",
+                    timeframe = result.timeframe ?: "M5",
+                    signal = sig,
+                    nowMs = now
+                )
+                if (opened != null && settings.alertsEnabled) {
+                    AlertNotifier.trigger(applicationContext, AlertKind.NEW_SIGNAL)
+                }
+            }
+
+            result
+        }
+    }
+
+    private fun isBlackBitmap(pixels: IntArray, width: Int, height: Int): Boolean {
+        var lumaSum = 0.0
+        var count = 0
+        val stepX = (width / 16).coerceAtLeast(1)
+        val stepY = (height / 16).coerceAtLeast(1)
+        var y = stepY
+        while (y < height) {
+            val rowOff = y * width
+            var x = stepX
+            while (x < width) {
+                val c = pixels[rowOff + x]
+                lumaSum += 0.299 * ((c shr 16) and 0xFF) + 0.587 * ((c shr 8) and 0xFF) + 0.114 * (c and 0xFF)
+                count++
+                x += stepX
+            }
+            y += stepY
+        }
+        return count > 0 && (lumaSum / count) < 3.0
     }
 
     private fun captureCurrentBitmap(): Bitmap? = synchronized(captureLock) {
@@ -435,11 +600,7 @@ class OverlayMonitorService : Service() {
             val height = image.height
             val rowPadding = rowStride - pixelStride * width
             val paddedWidth = width + if (pixelStride > 0) rowPadding / pixelStride else 0
-            val paddedBitmap = Bitmap.createBitmap(
-                paddedWidth.coerceAtLeast(width),
-                height,
-                Bitmap.Config.ARGB_8888
-            )
+            val paddedBitmap = Bitmap.createBitmap(paddedWidth.coerceAtLeast(width), height, Bitmap.Config.ARGB_8888)
             buffer.rewind()
             paddedBitmap.copyPixelsFromBuffer(buffer)
             if (paddedBitmap.width == width) {
@@ -456,51 +617,6 @@ class OverlayMonitorService : Service() {
         }
     }
 
-    private suspend fun runOnDeviceAnalysis(bitmap: Bitmap): ChartAnalysisResult {
-        val now = System.currentTimeMillis()
-        val width = bitmap.width
-        val height = bitmap.height
-
-        val (region, rawCandles) = withContext(Dispatchers.Default) {
-            val pixels = IntArray(width * height)
-            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-            val detectedRegion = ChartRegionDetector.detect(pixels, width, height)
-                ?: return@withContext (null to emptyList())
-            val candles = CandlePixelReader.readClosedCandles(
-                pixels = pixels,
-                width = width,
-                height = height,
-                region = detectedRegion,
-                excludeFormingCandle = true
-            )
-            detectedRegion to candles
-        }
-
-        if (region == null) {
-            return ChartAnalysisResult(
-                status = AnalysisStatus.CANNOT_READ,
-                message = SmcAnalyzer.CANNOT_READ_MESSAGE,
-                signal = TradeSignal(reason = SmcAnalyzer.CANNOT_READ_MESSAGE),
-                analyzedAtMs = now
-            )
-        }
-
-        // Run free offline ML Kit OCR on price axis + top-left symbol/timeframe crop
-        val ocr = ocrReader.readAxisAndHeader(bitmap, region)
-
-        return withContext(Dispatchers.Default) {
-            val fit = PriceLinearFitter.fit(ocr.priceSamples)
-            SmcAnalyzer.analyzeFromPixels(
-                rawCandles = rawCandles,
-                priceFit = fit,
-                chartRegion = region,
-                symbol = ocr.symbol,
-                timeframe = ocr.timeframe,
-                nowMs = now
-            )
-        }
-    }
-
     private fun attachOverlayWindows() {
         if (!Settings.canDrawOverlays(this)) return
 
@@ -511,9 +627,8 @@ class OverlayMonitorService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. Full-screen non-touchable clean SMC drawing layer (alpha 0.8 default)
         if (drawingOverlayView == null) {
-            val view = DrawingOverlayView(this)
+            val view = DrawingOverlayView(this) { x, y -> OverlayStateHolder.recordLineTap(x, y) }
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -528,20 +643,19 @@ class OverlayMonitorService : Service() {
                 gravity = Gravity.TOP or Gravity.START
                 alpha = OverlayStateHolder.state.value.overlayAlpha
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
             }
             try {
                 windowManager.addView(view, params)
                 drawingOverlayView = view
                 drawingLayoutParams = params
+                currentOverlayTouchable = false
             } catch (_: Exception) {
                 OverlayStateHolder.setError(getString(R.string.error_overlay_permission_required))
             }
         }
 
-        // 2. Single small collapsible draggable bubble — bottom-left safe spot above time axis
         if (controlBubbleOverlay == null) {
             val dm = resources.displayMetrics
             val bubbleParams = WindowManager.LayoutParams(
@@ -563,14 +677,18 @@ class OverlayMonitorService : Service() {
                 layoutParams = bubbleParams,
                 onToggleVisibility = ::toggleOverlayVisibility,
                 onTogglePause = ::togglePause,
+                onToggleDrawLine = {
+                    val mode = OverlayStateHolder.state.value.drawLineMode
+                    if (mode == DrawLineMode.OFF) OverlayStateHolder.startDrawLineMode()
+                    else OverlayStateHolder.cancelDrawLineMode()
+                },
+                onDeleteLastLine = { OverlayStateHolder.deleteLastTrendLine() },
                 onStop = { shutdownService(keepError = false) }
             )
             try {
                 windowManager.addView(bubble.rootView, bubbleParams)
                 controlBubbleOverlay = bubble
-            } catch (_: Exception) {
-                // Keep service running if bubble couldn't attach
-            }
+            } catch (_: Exception) { }
         }
     }
 
@@ -585,13 +703,23 @@ class OverlayMonitorService : Service() {
                     }
                     view.updateTelemetry(telemetry)
                     drawingLayoutParams?.let { params ->
-                        if (params.alpha != telemetry.overlayAlpha && view.isAttachedToWindow) {
+                        val wantTouchable = telemetry.drawLineMode != DrawLineMode.OFF
+                        var changed = false
+                        if (params.alpha != telemetry.overlayAlpha) {
                             params.alpha = telemetry.overlayAlpha
-                            try {
-                                windowManager.updateViewLayout(view, params)
-                            } catch (_: IllegalArgumentException) {
-                                // Ignored
+                            changed = true
+                        }
+                        if (wantTouchable != currentOverlayTouchable) {
+                            params.flags = if (wantTouchable) {
+                                params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                            } else {
+                                params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                             }
+                            currentOverlayTouchable = wantTouchable
+                            changed = true
+                        }
+                        if (changed && view.isAttachedToWindow) {
+                            try { windowManager.updateViewLayout(view, params) } catch (_: IllegalArgumentException) { }
                         }
                     }
                 }
@@ -605,12 +733,11 @@ class OverlayMonitorService : Service() {
     }
 
     private fun togglePause() {
-        val current = OverlayStateHolder.state.value
-        val nextPaused = current.status != MonitorStatus.PAUSED
-        OverlayStateHolder.update {
-            it.copy(status = if (nextPaused) MonitorStatus.PAUSED else MonitorStatus.RUNNING)
+        val nextPaused = OverlayStateHolder.state.value.status != MonitorStatus.PAUSED
+        OverlayStateHolder.update { it.copy(status = if (nextPaused) MonitorStatus.PAUSED else MonitorStatus.RUNNING) }
+        if (!nextPaused) {
+            pendingRereadDeadlineMs = SystemClock.elapsedRealtime()
         }
-        if (!nextPaused) needsAnalysis = true
         updateNotification(isPaused = nextPaused)
     }
 
@@ -637,7 +764,6 @@ class OverlayMonitorService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(
                 AppConstants.NOTIFICATION_CHANNEL_ID,
                 getString(R.string.notif_channel_name),
@@ -646,25 +772,24 @@ class OverlayMonitorService : Service() {
                 description = getString(R.string.notif_channel_desc)
                 setShowBadge(false)
             }
-            manager?.createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
         }
     }
 
     private fun buildNotification(isPaused: Boolean): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
         val openPending = PendingIntent.getActivity(
-            this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            this, 0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val stopIntent = Intent(this, OverlayMonitorService::class.java).apply {
-            action = AppConstants.ACTION_STOP
-        }
         val stopPending = PendingIntent.getService(
-            this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            this, 1,
+            Intent(this, OverlayMonitorService::class.java).apply { action = AppConstants.ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val textRes = if (isPaused) R.string.notif_text_paused else R.string.notif_text_running
-
         return NotificationCompat.Builder(this, AppConstants.NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_overlay)
             .setContentTitle(getString(R.string.notif_title))
@@ -678,33 +803,24 @@ class OverlayMonitorService : Service() {
     }
 
     private fun startForegroundCompat(isPaused: Boolean) {
-        val notification = buildNotification(isPaused)
         val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        } else {
-            0
-        }
-        ServiceCompat.startForeground(this, AppConstants.NOTIFICATION_ID, notification, serviceType)
+        } else 0
+        ServiceCompat.startForeground(this, AppConstants.NOTIFICATION_ID, buildNotification(isPaused), serviceType)
     }
 
     private fun updateNotification(isPaused: Boolean) {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager?.notify(AppConstants.NOTIFICATION_ID, buildNotification(isPaused))
+        getSystemService(NotificationManager::class.java)?.notify(AppConstants.NOTIFICATION_ID, buildNotification(isPaused))
     }
 
     private fun removeOverlays() {
-        drawingOverlayView?.let { view ->
-            try {
-                if (view.isAttachedToWindow) windowManager.removeView(view)
-            } catch (_: Exception) { }
+        drawingOverlayView?.let { v ->
+            try { if (v.isAttachedToWindow) windowManager.removeView(v) } catch (_: Exception) { }
         }
         drawingOverlayView = null
         drawingLayoutParams = null
-
-        controlBubbleOverlay?.let { bubble ->
-            try {
-                if (bubble.rootView.isAttachedToWindow) windowManager.removeView(bubble.rootView)
-            } catch (_: Exception) { }
+        controlBubbleOverlay?.let { b ->
+            try { if (b.rootView.isAttachedToWindow) windowManager.removeView(b.rootView) } catch (_: Exception) { }
         }
         controlBubbleOverlay = null
     }
@@ -712,33 +828,26 @@ class OverlayMonitorService : Service() {
     private fun shutdownService(keepError: Boolean) {
         if (isShuttingDown) return
         isShuttingDown = true
-
         captureHandler?.removeCallbacks(framePollRunnable)
         removeOverlays()
-
         try { virtualDisplay?.release() } catch (_: Exception) { }
         virtualDisplay = null
         virtualDisplayCreated = false
-
         synchronized(captureLock) {
             try { imageReader?.close() } catch (_: Exception) { }
             imageReader = null
         }
-
         val projection = mediaProjection
         mediaProjection = null
         try {
             projection?.unregisterCallback(mediaProjectionCallback)
             projection?.stop()
         } catch (_: Exception) { }
-
         captureThread?.quitSafely()
         captureThread = null
         captureHandler = null
-
-        frameAnalyzer.reset()
+        changeDetector.reset()
         OverlayStateHolder.resetSession(keepError = keepError)
-
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -751,9 +860,9 @@ class OverlayMonitorService : Service() {
     }
 
     companion object {
-        private const val POLL_INTERVAL_MS = 550L
-        private const val OVERLAY_HIDE_SETTLE_MS = 150L
-        private const val REQUIRED_STABLE_TICKS = 2
-        private const val PERIODIC_REANALYZE_MS = 4000L
+        private const val POLL_INTERVAL_MS = 100L
+        private const val STABILITY_DEBOUNCE_MS = 300L
+        private const val INITIAL_DELAY_MS = 180L
+        private const val OVERLAY_HIDE_SETTLE_MS = 45L
     }
 }
