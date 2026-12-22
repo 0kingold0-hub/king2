@@ -27,6 +27,7 @@ class ChartChangeDetector {
     private var prevChartHeight: Int = 0
     private var prevBgLuma: Int = -1
     private var prevLastClosedCandleCount: Int = -1
+    private var consecutiveLumaJumps: Int = 0
 
     private val numBuckets = 24
 
@@ -43,20 +44,22 @@ class ChartChangeDetector {
 
         // Sample strictly inside the HISTORICAL closed-candle window:
         // Left: 2% into chart | Right: 85% of chartWidth (excludes forming candle & bid/ask tag!)
-        // Top: below headerBottom + 8px | Bottom: 6px above time axis
+        // Top: below headerBottom + 16% of chartHeight so top notification banners never wipe drawings!
+        // Bottom: 6px above time axis
         val scanLeft = (region.left + region.chartWidth * 0.02f).toInt().coerceIn(0, width - 1)
         val scanRight = (region.left + region.chartWidth * 0.85f).toInt().coerceIn(scanLeft + 24, width)
-        val scanTop = (region.headerBottom + 8).coerceIn(0, height - 1)
+        val topIgnoreBand = (region.chartHeight * 0.16f).toInt()
+        val scanTop = maxOf(region.headerBottom + 8, region.top + topIgnoreBand).coerceIn(0, height - 1)
         val scanBottom = (region.bottom - 6).coerceIn(scanTop + 32, height)
         val scanW = scanRight - scanLeft
         val scanH = scanBottom - scanTop
         if (scanW <= 24 || scanH <= 32) return ChartChangeType.NONE
 
-        // Quick background luma check to detect dark/light switch or leaving MT5 app completely
-        val midBg = pixels[((scanTop + scanBottom) / 2) * width + (scanLeft + scanW / 2)]
-        val bgLuma = (0.299 * ((midBg shr 16) and 0xFF) +
-            0.587 * ((midBg shr 8) and 0xFF) +
-            0.114 * (midBg and 0xFF)).toInt()
+        // Sample 3 spread-out background points (median) so a localized popup never triggers a theme jump!
+        val l1 = pixelLuma(pixels[((scanTop + scanBottom) / 2) * width + (scanLeft + scanW / 4)])
+        val l2 = pixelLuma(pixels[((scanTop + scanBottom) / 2) * width + (scanLeft + scanW / 2)])
+        val l3 = pixelLuma(pixels[(scanBottom - scanH / 5).coerceIn(0, height - 1) * width + (scanLeft + (scanW * 3) / 4)])
+        val bgLuma = listOf(l1, l2, l3).sorted()[1]
 
         // First count hue per row so we skip solid horizontal bid/ask lines completely!
         val rowSkipStep = 2
@@ -120,10 +123,18 @@ class ChartChangeDetector {
             return ChartChangeType.PAN_ZOOM_OR_SWITCH
         }
 
-        // Significant background shift (e.g., user left MT5 or switched app/theme)
+        // Significant sustained background shift (theme switch or leaving MT5 app).
+        // Require 2 consecutive frames so a brief popup flash doesn't wipe drawings.
         if (prevBgLuma >= 0 && abs(bgLuma - prevBgLuma) > 55) {
-            saveSnapshot(buckets, rightEdgeHash, region, bgLuma, closedCandleCountHint)
-            return ChartChangeType.PAN_ZOOM_OR_SWITCH
+            consecutiveLumaJumps++
+            if (consecutiveLumaJumps >= 2) {
+                consecutiveLumaJumps = 0
+                saveSnapshot(buckets, rightEdgeHash, region, bgLuma, closedCandleCountHint)
+                return ChartChangeType.PAN_ZOOM_OR_SWITCH
+            }
+            return ChartChangeType.NONE
+        } else {
+            consecutiveLumaJumps = 0
         }
 
         // Compare ONLY historical buckets (0 until numBuckets - 4) for pan/zoom/switch!
@@ -140,7 +151,8 @@ class ChartChangeDetector {
             }
         }
 
-        if (changedHistoricalBuckets >= 4) {
+        // Require >= 5 shifted buckets (ignores a small localized toast/popup covering 1-3 buckets)
+        if (changedHistoricalBuckets >= 5) {
             saveSnapshot(buckets, rightEdgeHash, region, bgLuma, closedCandleCountHint)
             return ChartChangeType.PAN_ZOOM_OR_SWITCH
         }
@@ -182,7 +194,13 @@ class ChartChangeDetector {
         prevChartHeight = 0
         prevBgLuma = -1
         prevLastClosedCandleCount = -1
+        consecutiveLumaJumps = 0
     }
+
+    private fun pixelLuma(argb: Int): Int =
+        (0.299 * ((argb shr 16) and 0xFF) +
+            0.587 * ((argb shr 8) and 0xFF) +
+            0.114 * (argb and 0xFF)).toInt()
 
     private fun saveSnapshot(
         buckets: IntArray,

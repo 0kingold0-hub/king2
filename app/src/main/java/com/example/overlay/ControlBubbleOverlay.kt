@@ -5,6 +5,9 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -13,6 +16,8 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.example.reading.MaskRect
+import com.example.state.CaptureMode
 import com.example.analysis.AnalysisStatus
 import com.example.analysis.DrawLineMode
 import com.example.analysis.MarketBias
@@ -57,6 +62,18 @@ class ControlBubbleOverlay(
     private enum class Tab { SIGNAL, TFS, TOOLS }
     private var activeTab = Tab.SIGNAL
     private var showFullWhy = false
+    private var isPanelExpanded = false
+    private var currentBorderRgb = borderColor
+
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val autoCloseRunnable = Runnable {
+        if (isPanelExpanded) {
+            setExpanded(false)
+        }
+    }
+
+    val bubbleBgRgb: Int get() = bgColor
+    val bubbleBorderRgb: Int get() = currentBorderRgb
 
     private val collapsedPill: LinearLayout
     private val collapsedDot: View
@@ -171,15 +188,15 @@ class ControlBubbleOverlay(
         }
         tabSignalBtn = miniButton("Signal", goldColor, Color.parseColor("#1A1405"), goldColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
-            setOnClickListener { activeTab = Tab.SIGNAL; refreshTabUi() }
+            setOnClickListener { activeTab = Tab.SIGNAL; refreshTabUi(); resetAutoCloseTimer() }
         }
         tabTfsBtn = miniButton("TFs", surfaceBtn, textPrimary, borderColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
-            setOnClickListener { activeTab = Tab.TFS; refreshTabUi() }
+            setOnClickListener { activeTab = Tab.TFS; refreshTabUi(); resetAutoCloseTimer() }
         }
         tabToolsBtn = miniButton("Tools", surfaceBtn, textPrimary, borderColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
-            setOnClickListener { activeTab = Tab.TOOLS; refreshTabUi() }
+            setOnClickListener { activeTab = Tab.TOOLS; refreshTabUi(); resetAutoCloseTimer() }
         }
         tabRow.addView(tabSignalBtn)
         tabRow.addView(tabTfsBtn)
@@ -206,6 +223,7 @@ class ControlBubbleOverlay(
             setOnClickListener {
                 showFullWhy = !showFullWhy
                 reasonText.maxLines = if (showFullWhy) 6 else 2
+                resetAutoCloseTimer()
             }
         }
         signalBadge = TextView(context).apply {
@@ -235,6 +253,7 @@ class ControlBubbleOverlay(
             setOnClickListener {
                 showFullWhy = !showFullWhy
                 reasonText.maxLines = if (showFullWhy) 6 else 2
+                resetAutoCloseTimer()
             }
         }
         reasonText = TextView(context).apply {
@@ -247,7 +266,7 @@ class ControlBubbleOverlay(
         closeTradeBtn = miniButton("Close active trade", crimsonBg, Color.parseColor("#FCA5A5"), crimsonColor).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { bottomMargin = dp(4) }
             visibility = View.GONE
-            setOnClickListener { OverlayStateHolder.closeActiveTradeManually() }
+            setOnClickListener { OverlayStateHolder.closeActiveTradeManually(); resetAutoCloseTimer() }
         }
         signalPane.addView(warningBanner)
         signalPane.addView(signalRow)
@@ -275,15 +294,15 @@ class ControlBubbleOverlay(
         }
         smcBtn = miniButton("SMC", tealColor, Color.parseColor("#042F2E"), tealColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
-            setOnClickListener { OverlayStateHolder.toggleSmc() }
+            setOnClickListener { OverlayStateHolder.toggleSmc(); resetAutoCloseTimer() }
         }
         ictBtn = miniButton("ICT", tealColor, Color.parseColor("#042F2E"), tealColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
-            setOnClickListener { OverlayStateHolder.toggleIct() }
+            setOnClickListener { OverlayStateHolder.toggleIct(); resetAutoCloseTimer() }
         }
         srBtn = miniButton("S/R", tealColor, Color.parseColor("#042F2E"), tealColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
-            setOnClickListener { OverlayStateHolder.toggleSr() }
+            setOnClickListener { OverlayStateHolder.toggleSr(); resetAutoCloseTimer() }
         }
         stratRow.addView(smcBtn); stratRow.addView(ictBtn); stratRow.addView(srBtn)
         toolsPane.addView(stratRow)
@@ -297,11 +316,12 @@ class ControlBubbleOverlay(
             setOnClickListener {
                 val cur = OverlayStateHolder.state.value.settings.signalMode
                 OverlayStateHolder.setSignalMode(if (cur == SignalMode.NORMAL) SignalMode.SCALP else SignalMode.NORMAL)
+                resetAutoCloseTimer()
             }
         }
         alertsBtn = miniButton("Alerts ON", tealColor, Color.parseColor("#042F2E"), tealColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
-            setOnClickListener { OverlayStateHolder.toggleAlerts() }
+            setOnClickListener { OverlayStateHolder.toggleAlerts(); resetAutoCloseTimer() }
         }
         modeRow.addView(modeBtn); modeRow.addView(alertsBtn)
         toolsPane.addView(modeRow)
@@ -312,11 +332,11 @@ class ControlBubbleOverlay(
         }
         drawLineBtn = miniButton("Draw line", surfaceBtn, Color.parseColor("#93C5FD"), blueColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(3) }
-            setOnClickListener { onToggleDrawLine() }
+            setOnClickListener { onToggleDrawLine(); setExpanded(false) }
         }
         deleteLineBtn = miniButton("Del line", surfaceBtn, textPrimary, borderColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
-            setOnClickListener { onDeleteLastLine() }
+            setOnClickListener { onDeleteLastLine(); resetAutoCloseTimer() }
         }
         drawRow.addView(drawLineBtn); drawRow.addView(deleteLineBtn)
         toolsPane.addView(drawRow)
@@ -390,7 +410,13 @@ class ControlBubbleOverlay(
 
         val warnText = when {
             telemetry.isBlackFrame -> "BLACK FRAME WARNING"
-            telemetry.isReReadingChart -> "Stabilizing (300ms)…"
+            telemetry.isReReadingChart -> "Stabilizing…"
+            telemetry.captureMode == CaptureMode.WHOLE_SCREEN_MASKED ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    "Whole screen shared — restart & choose MT5 app"
+                } else {
+                    "Overlay masking active (Android < 14)"
+                }
             analysis.status == AnalysisStatus.CANNOT_READ -> analysis.message ?: "Cannot read chart - zoom in"
             else -> null
         }
@@ -468,7 +494,13 @@ class ControlBubbleOverlay(
         modeBtn.text = settings.signalMode.label
 
         val kz = analysis.killZone?.let { " · ${it.name}" } ?: ""
-        statsText.text = "${analysis.candleCount} bars · ${analysis.processingTimeMs}ms · SR:${analysis.supportZones.size}/${analysis.resistanceZones.size}$kz"
+        val themeTag = when (analysis.chartRegion?.isDarkChart ?: telemetry.isDarkChartDetected) {
+            true -> "Dark"
+            false -> "Light"
+            null -> ""
+        }
+        val themeSuffix = if (themeTag.isNotEmpty()) " · $themeTag" else ""
+        statsText.text = "${analysis.candleCount} bars · ${analysis.processingTimeMs}ms$themeSuffix · SR:${analysis.supportZones.size}/${analysis.resistanceZones.size}$kz"
 
         if (telemetry.drawLineMode != DrawLineMode.OFF) {
             drawLineBtn.text = "Cancel"
@@ -527,9 +559,41 @@ class ControlBubbleOverlay(
     }
 
     private fun setExpanded(expanded: Boolean) {
+        isPanelExpanded = expanded
         collapsedPill.visibility = if (expanded) View.GONE else View.VISIBLE
         expandedCard.visibility = if (expanded) View.VISIBLE else View.GONE
+        currentBorderRgb = if (expanded) borderColor else goldColor
+        if (expanded) {
+            resetAutoCloseTimer()
+        } else {
+            uiHandler.removeCallbacks(autoCloseRunnable)
+        }
         clampAndUpdateLayout()
+    }
+
+    private fun resetAutoCloseTimer() {
+        uiHandler.removeCallbacks(autoCloseRunnable)
+        if (isPanelExpanded) {
+            uiHandler.postDelayed(autoCloseRunnable, AUTO_CLOSE_MS)
+        }
+    }
+
+    /**
+     * Returns the bubble/panel's current rectangle in screen coordinates so the capture pipeline
+     * can detect whole-screen vs single-app capture and mask out our own UI pixels.
+     */
+    fun getScreenBoundsRect(): MaskRect? {
+        if (rootView.visibility != View.VISIBLE || !rootView.isAttachedToWindow) return null
+        val w = rootView.width
+        val h = rootView.height
+        if (w <= 0 || h <= 0) return null
+        val loc = IntArray(2)
+        rootView.getLocationOnScreen(loc)
+        return MaskRect(loc[0], loc[1], loc[0] + w, loc[1] + h)
+    }
+
+    fun dispose() {
+        uiHandler.removeCallbacks(autoCloseRunnable)
     }
 
     private fun miniButton(label: String, bg: Int, fg: Int, stroke: Int): Button = Button(context).apply {
@@ -591,10 +655,12 @@ class ControlBubbleOverlay(
                     layoutParams.x = initialX + dx
                     layoutParams.y = initialY + dy
                     clampAndUpdateLayout()
+                    resetAutoCloseTimer()
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved && onClick != null) onClick()
+                    else resetAutoCloseTimer()
                     true
                 }
                 else -> false
@@ -606,11 +672,17 @@ class ControlBubbleOverlay(
         val dm = context.resources.displayMetrics
         val minY = (dm.heightPixels * 0.165f).roundToInt()
         val maxY = (dm.heightPixels * 0.84f - rootView.height.coerceAtLeast(dp(48))).roundToInt().coerceAtLeast(minY)
-        val maxX = (dm.widthPixels * 0.82f - rootView.width.coerceAtLeast(dp(72))).roundToInt().coerceAtLeast(0)
+        // Stay safely left of right-edge recent candles and price axis (~72% width when collapsed/expanded)
+        val safeRightBound = (dm.widthPixels * 0.72f).roundToInt()
+        val maxX = (safeRightBound - rootView.width.coerceAtLeast(dp(72))).coerceAtLeast(0)
         layoutParams.x = layoutParams.x.coerceIn(0, maxX)
         layoutParams.y = layoutParams.y.coerceIn(minY, maxY)
         try {
             if (rootView.isAttachedToWindow) windowManager.updateViewLayout(rootView, layoutParams)
         } catch (_: IllegalArgumentException) { }
+    }
+
+    companion object {
+        const val AUTO_CLOSE_MS = 4000L
     }
 }

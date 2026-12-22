@@ -13,42 +13,11 @@ object ChartRegionDetector {
     fun detect(pixels: IntArray, width: Int, height: Int): ChartRegion? {
         if (width < 240 || height < 320 || pixels.size < width * height) return null
 
-        // Sample the middle-center area (where MT5 chart background dominates) to get bg RGB
-        val bgSamplesR = mutableListOf<Int>()
-        val bgSamplesG = mutableListOf<Int>()
-        val bgSamplesB = mutableListOf<Int>()
-
-        val sxStart = (width * 0.25f).toInt()
-        val sxEnd = (width * 0.72f).toInt()
-        val syStart = (height * 0.30f).toInt()
-        val syEnd = (height * 0.68f).toInt()
-        val stepX = ((sxEnd - sxStart) / 24).coerceAtLeast(1)
-        val stepY = ((syEnd - syStart) / 24).coerceAtLeast(1)
-
-        var y = syStart
-        while (y < syEnd) {
-            val rowOffset = y * width
-            var x = sxStart
-            while (x < sxEnd) {
-                val c = pixels[rowOffset + x]
-                bgSamplesR.add((c shr 16) and 0xFF)
-                bgSamplesG.add((c shr 8) and 0xFF)
-                bgSamplesB.add(c and 0xFF)
-                x += stepX
-            }
-            y += stepY
-        }
-
-        if (bgSamplesR.isEmpty()) return null
-        bgSamplesR.sort()
-        bgSamplesG.sort()
-        bgSamplesB.sort()
-
-        val bgR = bgSamplesR[bgSamplesR.size / 2]
-        val bgG = bgSamplesG[bgSamplesG.size / 2]
-        val bgB = bgSamplesB[bgSamplesB.size / 2]
-        val bgLuma = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB
-        val isDarkChart = bgLuma < 105.0
+        val bg = OverlayPixelMasker.sampleChartBackground(pixels, width, height) ?: return null
+        val bgR = bg.r
+        val bgG = bg.g
+        val bgB = bg.b
+        val isDarkChart = bg.isDarkChart
 
         // Find top boundary below SELL/BUY bar (scan down from 12% to 32% looking for sustained chart bg rows)
         val topScanStart = (height * 0.10f).toInt()

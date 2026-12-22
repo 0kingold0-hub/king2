@@ -96,6 +96,7 @@ import com.example.analysis.SignalDirection
 import com.example.analysis.SignalMode
 import com.example.analysis.TimeframeDashboardRow
 import com.example.state.AppConstants
+import com.example.state.CaptureMode
 import com.example.state.MonitorStatus
 import com.example.state.OverlayTelemetry
 import com.example.ui.theme.AmberContainer
@@ -193,6 +194,19 @@ fun MainScreen(
                     exit = fadeOut() + shrinkVertically()
                 ) {
                     BlackFrameWarningBanner(consecutiveCount = telemetry.consecutiveBlackFrames)
+                }
+
+                AnimatedVisibility(
+                    visible = telemetry.isServiceActive && telemetry.captureMode == CaptureMode.WHOLE_SCREEN_MASKED,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    WholeScreenCaptureBanner(
+                        onRestartCapture = {
+                            onStopMonitoring()
+                            onStartMonitoring()
+                        }
+                    )
                 }
 
                 AnimatedVisibility(
@@ -741,6 +755,68 @@ private fun BlackFrameWarningBanner(consecutiveCount: Int) {
 }
 
 @Composable
+private fun WholeScreenCaptureBanner(onRestartCapture: () -> Unit) {
+    val isApi34Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+    Surface(
+        color = AmberContainer,
+        border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.75f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("whole_screen_capture_banner")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = stringResource(R.string.cd_warning_icon),
+                    tint = AmberWarn,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(
+                            if (isApi34Plus) R.string.warning_whole_screen_title
+                            else R.string.warning_legacy_mask_title
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AmberText
+                    )
+                    Text(
+                        text = stringResource(
+                            if (isApi34Plus) R.string.warning_whole_screen_desc
+                            else R.string.warning_legacy_mask_desc
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberText.copy(alpha = 0.9f)
+                    )
+                }
+            }
+            if (isApi34Plus) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        onClick = onRestartCapture,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.btn_restart_pick_mt5),
+                            color = GoldPrimary,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ErrorMessageBanner(message: String, onDismiss: () -> Unit) {
     Surface(
         color = AmberContainer,
@@ -823,6 +899,14 @@ private fun SessionControlsCard(
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.btn_start_monitoring), style = MaterialTheme.typography.labelLarge)
+            }
+
+            if (!telemetry.isServiceActive) {
+                Text(
+                    text = stringResource(R.string.capture_single_app_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
             }
 
             Row(
@@ -988,8 +1072,22 @@ private fun TelemetryCard(telemetry: OverlayTelemetry) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 MiniStat("S/R", "${analysis.supportZones.size}S / ${analysis.resistanceZones.size}R")
-                MiniStat("FVG / OB", "${analysis.activeFvgs.size} / ${analysis.activeOrderBlocks.size}")
-                MiniStat("Lines", "${analysis.autoTrendLines.size} / ${telemetry.userTrendLines.size}")
+                MiniStat(
+                    stringResource(R.string.metric_theme),
+                    when (analysis.chartRegion?.isDarkChart ?: telemetry.isDarkChartDetected) {
+                        true -> "Dark"
+                        false -> "Light"
+                        null -> "—"
+                    }
+                )
+                MiniStat(
+                    stringResource(R.string.metric_capture),
+                    when (telemetry.captureMode) {
+                        CaptureMode.SINGLE_APP -> "MT5 App"
+                        CaptureMode.WHOLE_SCREEN_MASKED -> "Masked"
+                        CaptureMode.UNKNOWN -> "—"
+                    }
+                )
                 MiniStat(
                     stringResource(R.string.metric_alpha),
                     "${(telemetry.overlayAlpha * 100).roundToInt()}%"

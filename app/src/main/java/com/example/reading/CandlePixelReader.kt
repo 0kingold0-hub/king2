@@ -306,14 +306,18 @@ object CandlePixelReader {
 
         if (chroma < 20) return COLOR_NONE
 
-        // Bullish teal/green (MT5 #008060, #26A69A, #0E8A72, or dark mode lime)
-        // Reject cyan/sky-blue where blue clearly exceeds green.
+        // Bullish teal/green/lime:
+        // - Light MT5: #008060, #26A69A, #0E8A72
+        // - Dark MT5:  #00FF00, #00E676, #00C853, #4CAF50, #00BFA5
+        // Reject cyan/sky-blue (SELL/BUY buttons #2196F3, user trend line #2563EB/#60A5FA, light-cyan boxes).
         if (g > r + 14 && g >= b - 4 && b < 210) {
             return COLOR_BULL
         }
 
-        // Bearish red/coral (MT5 #D32F2F, #E53935, #C93A32, #EF5350)
-        // Reject yellow/gold/amber where green is far above blue.
+        // Bearish red/coral/crimson:
+        // - Light MT5: #D32F2F, #E53935, #C93A32, #EF5350
+        // - Dark MT5:  #FF0000, #FF3B30, #FF5252, #F87171
+        // Reject yellow/gold/orange overlay hues where green is well above blue.
         if (r > g + 24 && r > b + 24 && (g - b) <= 32) {
             return COLOR_BEAR
         }

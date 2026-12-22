@@ -41,9 +41,15 @@
 
     <string name="warning_black_frame_title">BLACK FRAME WARNING</string>
     <string name="warning_black_frame_desc">The last captured frame was completely or nearly black. This can happen on secure/locked windows or during app transitions.</string>
+    <string name="warning_whole_screen_title">Whole Screen Shared</string>
+    <string name="warning_whole_screen_desc">For zero interference and no overlay pixels in capture, restart and choose \"A single app\" → MetaTrader 5. Overlay masking is active meanwhile.</string>
+    <string name="warning_legacy_mask_title">Overlay Masking Active</string>
+    <string name="warning_legacy_mask_desc">On Android versions below 14, single-app capture is unavailable. Our overlay pixels are automatically masked during analysis without hiding drawings.</string>
+    <string name="btn_restart_pick_mt5">Restart &amp; Choose MT5</string>
+    <string name="capture_single_app_hint">When prompted, choose \"A single app\" → MetaTrader 5 so our overlay never appears in capture.</string>
 
     <string name="cannot_read_chart">Cannot read chart - zoom in</string>
-    <string name="analysis_waiting_chart">Open a MetaTrader 5 chart with 30+ visible candles to begin analysis.</string>
+    <string name="analysis_waiting_chart">Open a MetaTrader 5 chart with 20+ visible candles to begin analysis.</string>
 
     <string name="metric_frame_size">Frame Size</string>
     <string name="metric_candles_read">Candles Read</string>
@@ -64,6 +70,8 @@
     <string name="metric_lines">Auto / User Lines</string>
     <string name="metric_processing_time">Process Time</string>
     <string name="metric_kill_zone">Kill Zone</string>
+    <string name="metric_theme">Theme</string>
+    <string name="metric_capture">Capture</string>
     <string name="tf_not_read">Not read</string>
 
     <string name="state_visible">Visible</string>

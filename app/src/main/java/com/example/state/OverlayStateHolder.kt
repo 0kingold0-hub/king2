@@ -37,10 +37,18 @@ data class PendingLinePoint(
     val offsetFromLastCandle: Float
 )
 
+enum class CaptureMode {
+    UNKNOWN,
+    SINGLE_APP,
+    WHOLE_SCREEN_MASKED
+}
+
 data class OverlayTelemetry(
     val status: MonitorStatus = MonitorStatus.IDLE,
     val isOverlayVisible: Boolean = true,
     val overlayAlpha: Float = AppConstants.DEFAULT_OVERLAY_ALPHA,
+    val captureMode: CaptureMode = CaptureMode.UNKNOWN,
+    val isDarkChartDetected: Boolean? = null,
     val frameWidth: Int = 0,
     val frameHeight: Int = 0,
     val frameCount: Long = 0L,
@@ -246,9 +254,21 @@ object OverlayStateHolder {
         }
     }
 
+    fun setCaptureMode(mode: CaptureMode) {
+        if (_state.value.captureMode != mode) {
+            _state.update { it.copy(captureMode = mode) }
+        }
+    }
+
+    fun setDarkChartDetected(isDark: Boolean) {
+        if (_state.value.isDarkChartDetected != isDark) {
+            _state.update { it.copy(isDarkChartDetected = isDark) }
+        }
+    }
+
     /**
      * Called immediately on pan, zoom, symbol, or timeframe switch so stale drawings vanish at once
-     * while waiting 300ms for stability before re-reading.
+     * while waiting 220ms for stability before re-reading.
      */
     fun clearDrawingsForPendingReread(reason: String = "Chart moved — stabilizing…") {
         _state.update { current ->
@@ -263,6 +283,20 @@ object OverlayStateHolder {
                 userTrendLines = emptyList(),
                 statusNote = reason
             )
+        }
+    }
+
+    /**
+     * Keeps the last valid drawings visible if a transient notification or popup briefly blocks a read
+     * without the user actually panning, zooming, or switching charts.
+     */
+    fun preserveDrawingsOnTransientReadFailure(reason: String) {
+        _state.update { current ->
+            if (current.analysis.status == AnalysisStatus.ANALYZED) {
+                current.copy(isReReadingChart = false, statusNote = reason)
+            } else {
+                current
+            }
         }
     }
 
@@ -288,6 +322,7 @@ object OverlayStateHolder {
         _state.update { current ->
             current.copy(
                 isReReadingChart = false,
+                isDarkChartDetected = result.chartRegion?.isDarkChart ?: current.isDarkChartDetected,
                 analysis = result,
                 activeTrade = journalStore.getActiveTrade(),
                 journalEntries = journalStore.getEntries(),

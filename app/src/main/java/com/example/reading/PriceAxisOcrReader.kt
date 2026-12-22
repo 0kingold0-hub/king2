@@ -44,7 +44,7 @@ class PriceAxisOcrReader {
         val axisDeferred = async {
             val crop = Bitmap.createBitmap(fullBitmap, axisLeft, axisTop, axisWidth, axisHeight)
             try {
-                parsePriceSamples(processBitmap(crop), axisTop)
+                parsePriceSamples(processBitmap(crop, invertForDark = region.isDarkChart), axisTop)
             } finally {
                 crop.recycle()
             }
@@ -56,7 +56,7 @@ class PriceAxisOcrReader {
                 val hh = (region.headerBottom - axisTop + 18).coerceIn(24, fullBitmap.height - axisTop)
                 val crop = Bitmap.createBitmap(fullBitmap, 0, axisTop, hw, hh)
                 try {
-                    parseSymbolAndTimeframe(processBitmap(crop).text)
+                    parseSymbolAndTimeframe(processBitmap(crop, invertForDark = region.isDarkChart).text)
                 } finally {
                     crop.recycle()
                 }
@@ -74,7 +74,7 @@ class PriceAxisOcrReader {
                 if (th >= 16 && tw >= 16) {
                     val crop = Bitmap.createBitmap(fullBitmap, tx, ty, tw, th)
                     try {
-                        processBitmap(crop).text
+                        processBitmap(crop, invertForDark = region.isDarkChart).text
                     } finally {
                         crop.recycle()
                     }
@@ -98,13 +98,28 @@ class PriceAxisOcrReader {
         )
     }
 
-    private suspend fun processBitmap(bitmap: Bitmap): Text =
-        suspendCancellableCoroutine { cont ->
-            val input = InputImage.fromBitmap(bitmap, 0)
-            recognizer.process(input)
-                .addOnSuccessListener { text -> if (cont.isActive) cont.resume(text) }
-                .addOnFailureListener { if (cont.isActive) cont.resume(Text("", emptyList<Text.TextBlock>())) }
+    private suspend fun processBitmap(bitmap: Bitmap, invertForDark: Boolean): Text {
+        val workingBitmap = if (invertForDark) {
+            val w = bitmap.width
+            val h = bitmap.height
+            val px = IntArray(w * h)
+            bitmap.getPixels(px, 0, w, 0, 0, w, h)
+            OverlayPixelMasker.invertPixelsForDarkOcr(px)
+            Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        } else {
+            bitmap
         }
+        return try {
+            suspendCancellableCoroutine { cont ->
+                val input = InputImage.fromBitmap(workingBitmap, 0)
+                recognizer.process(input)
+                    .addOnSuccessListener { text -> if (cont.isActive) cont.resume(text) }
+                    .addOnFailureListener { if (cont.isActive) cont.resume(Text("", emptyList<Text.TextBlock>())) }
+            }
+        } finally {
+            if (workingBitmap !== bitmap) workingBitmap.recycle()
+        }
+    }
 
     fun close() {
         try { recognizer.close() } catch (_: Exception) { }
